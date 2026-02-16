@@ -1,0 +1,6 @@
+allOf:
+  - $ref: ./EventEnvelope.yaml
+  - type: object
+    properties:
+      ownerId:
+        type: string

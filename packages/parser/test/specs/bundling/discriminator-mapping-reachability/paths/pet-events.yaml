@@ -1,0 +1,10 @@
+post:
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/EventEnvelope.yaml
+  responses:
+    '200':
+      description: Event accepted

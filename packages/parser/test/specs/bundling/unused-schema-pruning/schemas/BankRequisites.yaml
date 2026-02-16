@@ -1,0 +1,9 @@
+type: object
+properties:
+  bankCode:
+    type: string
+  account:
+    type: string
+required:
+  - bankCode
+  - account

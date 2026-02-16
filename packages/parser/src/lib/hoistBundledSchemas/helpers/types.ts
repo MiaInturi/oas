@@ -1,5 +1,6 @@
 export interface SchemaRegistry {
   schemaNames: Set<string>;
+  addedSchemaNames: Set<string>;
   schemaPointersByValue: WeakMap<object, string>;
   componentSchemas: Record<string, unknown>;
 }

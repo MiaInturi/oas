@@ -1,0 +1,9 @@
+openapi: 3.1.0
+info:
+  title: Petstore unused schema pruning fixture
+  version: 1.0.0
+paths:
+  /adoptions:
+    $ref: ./paths/adoptions.yaml
+  /payments:
+    $ref: ./paths/payments.yaml

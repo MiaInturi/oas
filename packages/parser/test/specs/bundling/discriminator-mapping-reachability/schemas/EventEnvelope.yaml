@@ -1,0 +1,17 @@
+type: object
+discriminator:
+  propertyName: eventType
+  mapping:
+    created: ./PetCreatedEvent.yaml
+    adopted: ./PetAdoptedEvent.yaml
+required:
+  - eventType
+  - petId
+properties:
+  eventType:
+    type: string
+    enum:
+      - created
+      - adopted
+  petId:
+    $ref: ./PetId.yaml

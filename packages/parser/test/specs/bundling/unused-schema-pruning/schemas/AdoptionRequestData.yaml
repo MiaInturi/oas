@@ -1,0 +1,7 @@
+type: object
+properties:
+  owner:
+    $ref: ./OwnerProfile.yaml
+    description: Pet owner profile
+required:
+  - owner

@@ -1,0 +1,20 @@
+post:
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/PaymentRequestData.yaml
+  responses:
+    '200':
+      description: Returns payout requisites
+      content:
+        application/json:
+          schema:
+            $ref: '#/post/requestBody/content/application~1json/schema/properties/payoutRequisites'
+    '201':
+      description: Created payment request
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/PaymentRequest.yaml

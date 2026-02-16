@@ -1,0 +1,20 @@
+post:
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/AdoptionRequestData.yaml
+  responses:
+    '200':
+      description: Returns owner profile
+      content:
+        application/json:
+          schema:
+            $ref: '#/post/requestBody/content/application~1json/schema/properties/owner'
+    '201':
+      description: Created adoption request
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/AdoptionRequest.yaml

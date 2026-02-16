@@ -1,0 +1,6 @@
+allOf:
+  - $ref: ./PaymentRequestData.yaml
+  - type: object
+    properties:
+      status:
+        type: string

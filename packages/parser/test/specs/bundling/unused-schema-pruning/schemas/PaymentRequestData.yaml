@@ -1,0 +1,7 @@
+type: object
+properties:
+  payoutRequisites:
+    $ref: ./BankRequisites.yaml
+    description: Payout requisites
+required:
+  - payoutRequisites

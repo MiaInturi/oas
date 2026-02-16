@@ -1,0 +1,9 @@
+allOf:
+  - $ref: TagValue.yaml
+    description: Field description
+oneOf:
+  - $ref: TagValue.yaml
+    description: Field description
+anyOf:
+  - $ref: TagValue.yaml
+    description: Field description

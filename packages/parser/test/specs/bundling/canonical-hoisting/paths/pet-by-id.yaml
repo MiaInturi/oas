@@ -1,0 +1,23 @@
+patch:
+  parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        $ref: ../schemas/Id.yaml
+        description: Field description
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/ComposedTag.yaml
+          description: Field description
+  responses:
+    '200':
+      description: Updated pet
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/TagPayload.yaml
+            description: Field description

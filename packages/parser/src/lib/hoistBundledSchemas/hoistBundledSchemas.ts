@@ -7,17 +7,22 @@ import {
   createExternalSchemaNameResolver,
   registerExternalSourcePath,
 } from './helpers/externalResolver.js';
-import { isRecord } from './helpers/guards.js';
+import { isLikelySchemaObject, isRecord } from './helpers/guards.js';
 import { createSchemaNameFromSourcePath } from './helpers/naming.js';
 import { decodeJsonPointerToken } from './helpers/pointers.js';
-import { createSchemaRegistry, registerSchemaInComponents, replaceHoistedObjectsWithRefs } from './helpers/registry.js';
 import {
-  collectSchemaTargets,
+  createSchemaRegistry,
+  pruneUnreferencedAddedComponentSchemas,
+  registerSchemaInComponents,
+  replaceHoistedObjectsWithRefs,
+} from './helpers/registry.js';
+import {
   rewriteDiscriminatorMappings,
   rewriteInlineExternalSchemasToComponentRefs,
   rewriteLocalSchemaRefsToComponents,
   rewriteSchemaRefsFromSourceTemplates,
 } from './helpers/rewritePasses.js';
+import { ensureExternalSchemaForSourcePath } from './helpers/sourceResolution.js';
 
 // Quick glossary (plain language):
 // - "external schema": a schema that came from another file via `$ref`.
@@ -55,44 +60,52 @@ export async function hoistBundledSchemas<S extends APIDocument = APIDocument>(
   const resolvedPaths = parser.$refs.paths();
   if (resolvedPaths.length) {
     const rootPath = resolvedPaths[0];
-    const externalSchemas = new Map<object, string>();
 
-    // Step 2a: save each referenced file schema in resolver maps.
-    // This lets later passes answer: "which file did this schema come from?"
-    resolvedPaths
-      .filter(path => path !== rootPath)
-      .forEach(path => {
-        const value = parser.$refs?.get(path);
-        if (isRecord(value)) {
-          const sourceName = createSchemaNameFromSourcePath(path);
-          externalSchemas.set(value, path);
-          addExternalNameCandidate(externalNameResolver, value, sourceName);
-          registerExternalSourcePath(externalNameResolver, path, value);
+    // Step 2a: save every external schema ref into components using canonical source-file shape.
+    // If canonical loading fails, fall back to bundled value only for likely schema objects.
+    for (const path of resolvedPaths) {
+      if (path === rootPath) {
+        continue;
+      }
+
+      const bundledValue = parser.$refs?.get(path);
+      if (isRecord(bundledValue)) {
+        externalNameResolver.sourcePathByValue.set(bundledValue, path);
+      }
+
+      const canonical = await ensureExternalSchemaForSourcePath(path, externalNameResolver, parserOptions);
+      const sourceName = createSchemaNameFromSourcePath(path);
+
+      if (canonical) {
+        const pointer = registerSchemaInComponents(
+          registry,
+          canonical,
+          externalNameResolver.componentNameBySourcePath.get(path) || sourceName,
+        );
+        const componentName = decodeJsonPointerToken(pointer.split('/').at(-1) || sourceName);
+        externalNameResolver.componentNameBySourcePath.set(path, componentName);
+        externalNameResolver.sourcePathByComponentName.set(componentName, path);
+
+        if (isRecord(bundledValue)) {
+          externalNameResolver.nameByValue.set(bundledValue, componentName);
         }
-      });
 
-    // Step 2b: hoist external schemas that are actually used as schemas in the final document.
-    // Important detail: we do NOT hoist every loaded file blindly.
-    // We only hoist objects that appear in schema positions (request/response schemas, `properties`,
-    // `items`, `allOf`, etc). That avoids creating useless components for non-schema files.
-    //
-    // Why this filtering matters:
-    // - loaded refs can include things that are not reusable schema definitions
-    // - some loaded schema files might never be referenced in actual schema context
-    // - only "actually used as schema" objects should become components
-    //
-    // Concrete before/after:
-    // - Before bundle output might have a schema object inlined under a response:
-    //   `paths -> /pets -> get -> responses -> 200 -> ... -> schema = { type: 'object', ... }`
-    // - After this step, that same object gets a component identity:
-    //   `components.schemas.Pet = { type: 'object', ... }`
-    //   and later refs can point to `#/components/schemas/Pet`.
-    collectSchemaTargets(parser.schema, externalSchemas).forEach(({ sourcePath, value }) => {
-      const pointer = registerSchemaInComponents(registry, value, createSchemaNameFromSourcePath(sourcePath));
-      const componentName = decodeJsonPointerToken(pointer.split('/').at(-1) || '');
-      externalNameResolver.componentNameBySourcePath.set(sourcePath, componentName);
-      externalNameResolver.sourcePathByComponentName.set(componentName, sourcePath);
-    });
+        continue;
+      }
+
+      if (!isRecord(bundledValue) || !isLikelySchemaObject(bundledValue)) {
+        continue;
+      }
+
+      addExternalNameCandidate(externalNameResolver, bundledValue, sourceName);
+      registerExternalSourcePath(externalNameResolver, path, bundledValue);
+
+      const pointer = registerSchemaInComponents(registry, bundledValue, sourceName);
+      const componentName = decodeJsonPointerToken(pointer.split('/').at(-1) || sourceName);
+      externalNameResolver.componentNameBySourcePath.set(path, componentName);
+      externalNameResolver.sourcePathByComponentName.set(componentName, path);
+      externalNameResolver.nameByValue.set(bundledValue, componentName);
+    }
   }
 
   // Step 3: rewrite local refs that still point to deep path locations.
@@ -139,6 +152,10 @@ export async function hoistBundledSchemas<S extends APIDocument = APIDocument>(
     await rewriteSchemaRefsFromSourceTemplates(parser.schema, registry, externalNameResolver, parserOptions);
   }
 
+  // Step 5b: run one more inline-to-component rewrite after template normalization so newly
+  // normalized component shapes can be matched from path/request/response schema positions.
+  rewriteInlineExternalSchemasToComponentRefs(parser.schema, registry, externalNameResolver);
+
   // Step 6: final safety dedupe pass.
   // Why we still need this after previous rewrites:
   // - earlier passes may register components and rewrite many places, but some shared object
@@ -154,4 +171,9 @@ export async function hoistBundledSchemas<S extends APIDocument = APIDocument>(
   // - fewer duplicate inline schema blobs
   // - a single canonical location for each reusable schema under `components.schemas`
   replaceHoistedObjectsWithRefs(parser.schema, registry);
+
+  // Step 7: cleanup pass for generated duplicate-orphan schemas.
+  // Keep user-defined component schemas, remove only names added during this run that ended up
+  // unreachable and duplicate another component after all rewrites.
+  pruneUnreferencedAddedComponentSchemas(parser.schema, registry);
 }

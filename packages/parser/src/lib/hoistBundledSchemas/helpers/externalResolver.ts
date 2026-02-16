@@ -83,6 +83,22 @@ export function resolveExternalSchemaCandidate(
     }
   }
 
+  const bySourcePath = resolver.sourcePathByValue.get(schema);
+  if (bySourcePath) {
+    const componentName = resolver.componentNameBySourcePath.get(bySourcePath);
+    if (componentName) {
+      const canonicalByComponentName = resolver.canonicalByName.get(componentName);
+      if (canonicalByComponentName) {
+        return { name: componentName, schema: canonicalByComponentName };
+      }
+
+      const canonicalBySourcePath = resolver.schemaBySourcePath.get(bySourcePath);
+      if (canonicalBySourcePath) {
+        return { name: componentName, schema: canonicalBySourcePath };
+      }
+    }
+  }
+
   const fingerprint = createSchemaFingerprint(schema);
   const candidates = resolver.canonicalByFingerprint.get(fingerprint);
   if (!candidates || candidates.size !== 1) {

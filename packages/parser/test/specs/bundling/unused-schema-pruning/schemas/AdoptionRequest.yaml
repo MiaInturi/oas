@@ -1,0 +1,6 @@
+allOf:
+  - $ref: ./AdoptionRequestData.yaml
+  - type: object
+    properties:
+      status:
+        type: string

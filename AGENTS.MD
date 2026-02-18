@@ -22,6 +22,13 @@ Primary goal: keep fork delta intentional, test-backed, and easy to rebase on up
 - Rewrite only schema-context refs; do not rewrite doc/content refs.
 - Add comments only when the "why" is non-obvious; avoid long tutorial comments in production code.
 
+## Fixture Rules (General)
+
+- Prefer realistic, domain-meaningful names and folder structure (OpenAPI root + `paths/` + `schemas/`).
+- Avoid artificial naming patterns (for example mass-prefixing or suffixing names only to force uniqueness).
+- Prefer neutral, readable component names (for example `EventEnvelope`, `OwnerProfile`, `BankRequisites`, `TagPayload`).
+- Bundling integration tests should rely on fixtures under `packages/parser/test/specs/bundling/` and avoid external mock directories unless explicitly requested.
+
 ## Testing Rules (Required)
 
 For each new bundling normalization behavior:
@@ -35,7 +42,16 @@ For each new bundling normalization behavior:
    - refs like `#/paths/...` do not leak into final schema refs;
    - non-schema refs/metadata are preserved.
 
-Prefer compact, readable fixtures with consistent naming (for example `Pet`, `Owner`) over noisy domain mixes.
+## Test-Only Change Guardrails
+
+When the user asks for test/fixture work, treat it as **test-only** unless they explicitly request source changes.
+
+1. Scope lock:
+   - Do not change `packages/parser/src/**` for test-fixture refactors unless the user explicitly asks for behavior changes.
+   - Default behavior: update only tests and fixture files.
+2. Assertion lock:
+   - Keep existing test intent and assertions unless the user explicitly asks to change expectations.
+   - It is acceptable to change fixture paths and fixture content while preserving assertion meaning.
 
 ## Validation Commands
 

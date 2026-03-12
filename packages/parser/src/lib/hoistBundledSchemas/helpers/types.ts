@@ -11,6 +11,7 @@ export interface ExternalSchemaNameResolver {
   canonicalByName: Map<string, Record<string, unknown>>;
   canonicalByFingerprint: Map<string, Map<string, Record<string, unknown>>>;
   schemaBySourcePath: Map<string, Record<string, unknown>>;
+  processedSourcePaths: Set<string>;
   sourcePathsByBaseName: Map<string, Set<string>>;
   componentNameBySourcePath: Map<string, string>;
   sourcePathByValue: WeakMap<object, string>;

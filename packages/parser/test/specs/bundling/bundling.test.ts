@@ -165,6 +165,59 @@ describe('bundle', () => {
     });
   });
 
+  it('preserves external components schema names while hoisting refs from bundled paths', async () => {
+    const api = await bundle(relativePath('specs/bundling/external-component-name-preservation/openapi.yaml'));
+    const bundledApi: any = api;
+
+    expect(bundledApi.paths['/pets'].get.responses.default.content['application/json'].schema).toStrictEqual({
+      $ref: '#/components/schemas/Error',
+    });
+    expect(bundledApi.paths['/pets/{id}'].get.responses.default.content['application/json'].schema).toStrictEqual({
+      $ref: '#/components/schemas/Error',
+    });
+    expect(bundledApi.paths['/pets/{id}'].get.responses['200'].content['application/json'].schema).toStrictEqual({
+      $ref: '#/components/schemas/Pet',
+    });
+
+    expect(bundledApi.components.schemas.Error).toStrictEqual({
+      type: 'object',
+      properties: {
+        message: { type: 'string' },
+      },
+      required: ['message'],
+    });
+    expect(bundledApi.components.schemas.Pet).toStrictEqual({
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        owner: { $ref: '#/components/schemas/Owner' },
+      },
+      required: ['id', 'owner'],
+    });
+    expect(bundledApi.components.schemas.Owner).toStrictEqual({
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+      },
+      required: ['id'],
+    });
+
+    expect(bundledApi.components.schemas.Default).toBeUndefined();
+    expect(bundledApi.components.schemas.Schema).toBeUndefined();
+
+    expect(bundledApi['x-doc-refs']).toStrictEqual([
+      {
+        id: 'overview',
+        name: 'Overview',
+        $ref: './docs/overview.md',
+      },
+    ]);
+
+    const refs = collectRefs(api);
+    expect(refs.length).toBeGreaterThan(0);
+    expect(refs.some(ref => ref.startsWith('#/paths/'))).toBe(false);
+  });
+
   it('hoists every external schema ref into components with canonical shape and avoids pointer-fallback names', async () => {
     const api = await bundle(relativePath('specs/bundling/canonical-hoisting/openapi.yaml'));
     const bundledApi: any = api;

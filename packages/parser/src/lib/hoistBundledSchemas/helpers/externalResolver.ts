@@ -14,6 +14,7 @@ export function createExternalSchemaNameResolver(): ExternalSchemaNameResolver {
     canonicalByName: new Map<string, Record<string, unknown>>(),
     canonicalByFingerprint: new Map<string, Map<string, Record<string, unknown>>>(),
     schemaBySourcePath: new Map<string, Record<string, unknown>>(),
+    processedSourcePaths: new Set<string>(),
     sourcePathsByBaseName: new Map<string, Set<string>>(),
     componentNameBySourcePath: new Map<string, string>(),
     sourcePathByValue: new WeakMap<object, string>(),
@@ -35,7 +36,9 @@ export function addExternalNameCandidate(
   }
 
   resolver.nameByValue.set(schema, schemaName);
-  resolver.canonicalByName.set(schemaName, schema);
+  if (!resolver.canonicalByName.has(schemaName)) {
+    resolver.canonicalByName.set(schemaName, schema);
+  }
 
   const fingerprint = createSchemaFingerprint(schema);
   const names = resolver.namesByFingerprint.get(fingerprint) ?? new Set<string>();
@@ -43,7 +46,9 @@ export function addExternalNameCandidate(
   resolver.namesByFingerprint.set(fingerprint, names);
 
   const byName = resolver.canonicalByFingerprint.get(fingerprint) ?? new Map<string, Record<string, unknown>>();
-  byName.set(schemaName, schema);
+  if (!byName.has(schemaName)) {
+    byName.set(schemaName, schema);
+  }
   resolver.canonicalByFingerprint.set(fingerprint, byName);
 }
 
@@ -66,6 +71,35 @@ export function registerExternalSourcePath(
   const paths = resolver.sourcePathsByBaseName.get(baseName) ?? new Set<string>();
   paths.add(sourcePath);
   resolver.sourcePathsByBaseName.set(baseName, paths);
+}
+
+export function indexExternalComponentSchemaCandidates(
+  resolver: ExternalSchemaNameResolver,
+  sourcePath: string,
+  sourceDocument: Record<string, unknown>,
+): void {
+  if (!isRecord(sourceDocument.components)) {
+    return;
+  }
+
+  const components = sourceDocument.components as Record<string, unknown>;
+  if (!isRecord(components.schemas)) {
+    return;
+  }
+
+  const schemas = components.schemas as Record<string, unknown>;
+
+  Object.keys(schemas)
+    .sort()
+    .forEach(schemaName => {
+      const schema = schemas[schemaName];
+      if (!isRecord(schema) || !isLikelySchemaObject(schema)) {
+        return;
+      }
+
+      addExternalNameCandidate(resolver, schema, schemaName);
+      resolver.sourcePathByValue.set(schema, sourcePath);
+    });
 }
 
 // Resolve a schema object to canonical external candidate (name + schema), first by object

@@ -5,7 +5,12 @@ import nodePath from 'node:path';
 
 import { $RefParser } from '@apidevtools/json-schema-ref-parser';
 
-import { addExternalNameCandidate, registerExternalSourcePath, resolveMatchingSourcePath } from './externalResolver.js';
+import {
+  addExternalNameCandidate,
+  indexExternalComponentSchemaCandidates,
+  registerExternalSourcePath,
+  resolveMatchingSourcePath,
+} from './externalResolver.js';
 import { createSchemaFingerprint } from './fingerprint.js';
 import { isLikelySchemaObject, isRecord } from './guards.js';
 import { createSchemaNameFromSourcePath } from './naming.js';
@@ -80,6 +85,10 @@ export async function ensureExternalSchemaForSourcePath(
     return existing;
   }
 
+  if (resolver.processedSourcePaths.has(sourcePath)) {
+    return undefined;
+  }
+
   if (resolver.loadingSourcePaths.has(sourcePath)) {
     return undefined;
   }
@@ -90,12 +99,20 @@ export async function ensureExternalSchemaForSourcePath(
     const nestedParser = new $RefParser<Record<string, unknown>>();
     await nestedParser.parse(sourcePath, undefined, parserOptions);
 
-    if (!isRecord(nestedParser.schema) || !isLikelySchemaObject(nestedParser.schema)) {
+    if (!isRecord(nestedParser.schema)) {
+      return undefined;
+    }
+
+    indexExternalComponentSchemaCandidates(resolver, sourcePath, nestedParser.schema);
+
+    if (!isLikelySchemaObject(nestedParser.schema)) {
+      resolver.processedSourcePaths.add(sourcePath);
       return undefined;
     }
 
     addExternalNameCandidate(resolver, nestedParser.schema, createSchemaNameFromSourcePath(sourcePath));
     registerExternalSourcePath(resolver, sourcePath, nestedParser.schema);
+    resolver.processedSourcePaths.add(sourcePath);
 
     return nestedParser.schema;
   } catch {

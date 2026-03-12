@@ -71,6 +71,45 @@ describe('rewrite passes', () => {
     expect(root.components.schemas.Pet).toBe(petSchema);
   });
 
+  it('keeps pointer-based fallback names when external matching is ambiguous', () => {
+    const defaultSchema = { type: 'object', properties: { message: { type: 'string' } } };
+    const root: any = {
+      openapi: '3.0.3',
+      info: { title: 't', version: '1.0.0' },
+      paths: {
+        '/pets': {
+          get: {
+            responses: {
+              default: {
+                content: {
+                  'application/json': {
+                    schema: defaultSchema,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      components: { schemas: {} },
+      properties: {
+        failure: {
+          $ref: '#/paths/~1pets/get/responses/default/content/application~1json/schema',
+        },
+      },
+    };
+
+    const resolver = createExternalSchemaNameResolver();
+    addExternalNameCandidate(resolver, { type: 'object', properties: { message: { type: 'string' } } }, 'Error');
+    addExternalNameCandidate(resolver, { type: 'object', properties: { message: { type: 'string' } } }, 'Failure');
+
+    const registry = createSchemaRegistry(root);
+    rewriteLocalSchemaRefsToComponents(root, registry, resolver);
+
+    expect(root.properties.failure.$ref).toBe('#/components/schemas/Default');
+    expect(root.components.schemas.Default).toBe(defaultSchema);
+  });
+
   it('rewrites inline external-equivalent schemas to refs and preserves summary', () => {
     const canonical = { type: 'object', properties: { id: { type: 'string' } } };
     const root: any = {
@@ -212,5 +251,41 @@ describe('rewrite passes', () => {
       properties: { id: { type: 'string' } },
     });
     expect(root.components.schemas.User).toBeUndefined();
+  });
+
+  it('does not rewrite requestBody media type schema objects to components refs', () => {
+    const pet = { type: 'object', properties: { id: { type: 'string' } } };
+    const root: any = {
+      openapi: '3.0.3',
+      info: { title: 't', version: '1.0.0' },
+      paths: {},
+      components: {
+        requestBodies: {
+          Pet: {
+            content: {
+              'application/xml': {
+                schema: {
+                  type: 'object',
+                  properties: { id: { type: 'string' } },
+                },
+              },
+            },
+          },
+        },
+        schemas: {},
+      },
+    };
+
+    const resolver = createExternalSchemaNameResolver();
+    addExternalNameCandidate(resolver, pet, 'Pet');
+
+    const registry = createSchemaRegistry(root);
+    rewriteInlineExternalSchemasToComponentRefs(root, registry, resolver);
+
+    expect(root.components.requestBodies.Pet.content['application/xml'].schema).toStrictEqual({
+      type: 'object',
+      properties: { id: { type: 'string' } },
+    });
+    expect(root.components.schemas.Pet).toBeUndefined();
   });
 });

@@ -5,7 +5,9 @@ import { isOpenAPI } from '../assertions.js';
 import {
   addExternalNameCandidate,
   createExternalSchemaNameResolver,
+  indexExternalComponentSchemaCandidates,
   registerExternalSourcePath,
+  resolveExternalSchemaCandidate,
 } from './helpers/externalResolver.js';
 import { isLikelySchemaObject, isRecord } from './helpers/guards.js';
 import { createSchemaNameFromSourcePath } from './helpers/naming.js';
@@ -71,6 +73,7 @@ export async function hoistBundledSchemas<S extends APIDocument = APIDocument>(
       const bundledValue = parser.$refs?.get(path);
       if (isRecord(bundledValue)) {
         externalNameResolver.sourcePathByValue.set(bundledValue, path);
+        indexExternalComponentSchemaCandidates(externalNameResolver, path, bundledValue);
       }
 
       const canonical = await ensureExternalSchemaForSourcePath(path, externalNameResolver, parserOptions);
@@ -97,11 +100,17 @@ export async function hoistBundledSchemas<S extends APIDocument = APIDocument>(
         continue;
       }
 
-      addExternalNameCandidate(externalNameResolver, bundledValue, sourceName);
-      registerExternalSourcePath(externalNameResolver, path, bundledValue);
+      const externalMatch = resolveExternalSchemaCandidate(bundledValue, externalNameResolver);
+      const preferredName = externalMatch?.name || sourceName;
+      const schemaForComponent = externalMatch?.schema || bundledValue;
 
-      const pointer = registerSchemaInComponents(registry, bundledValue, sourceName);
-      const componentName = decodeJsonPointerToken(pointer.split('/').at(-1) || sourceName);
+      if (!externalMatch) {
+        addExternalNameCandidate(externalNameResolver, bundledValue, sourceName);
+      }
+      registerExternalSourcePath(externalNameResolver, path, schemaForComponent);
+
+      const pointer = registerSchemaInComponents(registry, schemaForComponent, preferredName);
+      const componentName = decodeJsonPointerToken(pointer.split('/').at(-1) || preferredName);
       externalNameResolver.componentNameBySourcePath.set(path, componentName);
       externalNameResolver.sourcePathByComponentName.set(componentName, path);
       externalNameResolver.nameByValue.set(bundledValue, componentName);
@@ -176,4 +185,8 @@ export async function hoistBundledSchemas<S extends APIDocument = APIDocument>(
   // Keep user-defined component schemas, remove only names added during this run that ended up
   // unreachable and duplicate another component after all rewrites.
   pruneUnreferencedAddedComponentSchemas(parser.schema, registry);
+
+  if (!Object.keys(registry.componentSchemas).length && isRecord(parser.schema.components)) {
+    delete (parser.schema.components as Record<string, unknown>).schemas;
+  }
 }

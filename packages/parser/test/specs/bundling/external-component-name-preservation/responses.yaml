@@ -1,0 +1,11 @@
+components:
+  schemas:
+    ListPetsResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: ./models.yaml#/components/schemas/Pet
+      required:
+        - items

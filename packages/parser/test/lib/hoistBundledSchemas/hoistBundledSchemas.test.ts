@@ -19,7 +19,7 @@ describe('hoistBundledSchemas', () => {
     expect(parser.schema.swagger).toBe('2.0');
   });
 
-  it('initializes components.schemas for OpenAPI docs with empty refs list', async () => {
+  it('does not keep an empty components.schemas object for OpenAPI docs with empty refs list', async () => {
     const parser: any = {
       schema: {
         openapi: '3.0.3',
@@ -33,7 +33,7 @@ describe('hoistBundledSchemas', () => {
 
     await hoistBundledSchemas(parser);
 
-    expect(parser.schema.components).toEqual({ schemas: {} });
+    expect(parser.schema.components).toEqual({});
   });
 
   it('no-ops when refs metadata is missing', async () => {

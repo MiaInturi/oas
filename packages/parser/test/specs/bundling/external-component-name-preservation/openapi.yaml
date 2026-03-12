@@ -1,0 +1,47 @@
+openapi: 3.0.3
+info:
+  title: External component name preservation fixture
+  version: 1.0.0
+x-doc-refs:
+  - id: overview
+    name: Overview
+    $ref: ./docs/overview.md
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses:
+        '200':
+          description: List pets
+          content:
+            application/json:
+              schema:
+                $ref: ./responses.yaml#/components/schemas/ListPetsResponse
+        default:
+          description: Error response
+          content:
+            application/json:
+              schema:
+                $ref: ./common.yaml#/components/schemas/Error
+  /pets/{id}:
+    get:
+      operationId: getPet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Pet response
+          content:
+            application/json:
+              schema:
+                $ref: ./models.yaml#/components/schemas/Pet
+        default:
+          description: Error response
+          content:
+            application/json:
+              schema:
+                $ref: ./common.yaml#/components/schemas/Error

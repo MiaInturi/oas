@@ -1,0 +1,12 @@
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        id:
+          type: string
+        owner:
+          $ref: ./common.yaml#/components/schemas/Owner
+      required:
+        - id
+        - owner

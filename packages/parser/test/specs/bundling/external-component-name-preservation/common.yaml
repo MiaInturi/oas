@@ -1,0 +1,16 @@
+components:
+  schemas:
+    Error:
+      type: object
+      properties:
+        message:
+          type: string
+      required:
+        - message
+    Owner:
+      type: object
+      properties:
+        id:
+          type: string
+      required:
+        - id

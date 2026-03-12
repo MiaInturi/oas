@@ -4,6 +4,7 @@ import {
   addExternalNameCandidate,
   buildExternalComponentFingerprintIndex,
   createExternalSchemaNameResolver,
+  indexExternalComponentSchemaCandidates,
   registerExternalSourcePath,
   resolveExternalComponentCandidate,
   resolveExternalSchemaCandidate,
@@ -61,6 +62,41 @@ describe('externalResolver helpers', () => {
 
     expect(resolveMatchingSourcePath('User.yaml', 'user.yaml', resolver)).toBeUndefined();
     expect(resolveMatchingSourcePath('b/models/User.yaml', 'user.yaml', resolver)).toBe('/spec/b/models/User.yaml');
+  });
+
+  it('indexes component schema candidates from external component containers', () => {
+    const resolver = createExternalSchemaNameResolver();
+    const sourcePath = '/spec/shared/common.yaml';
+    const sourceDocument = {
+      components: {
+        schemas: {
+          Error: {
+            type: 'object',
+            properties: {
+              message: { type: 'string' },
+            },
+          },
+          Metadata: {
+            title: 'not-a-likely-schema',
+          },
+          Owner: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+            },
+          },
+        },
+      },
+    };
+
+    indexExternalComponentSchemaCandidates(resolver, sourcePath, sourceDocument);
+
+    expect(resolveExternalSchemaCandidate(sourceDocument.components.schemas.Error, resolver)?.name).toBe('Error');
+    expect(resolveExternalSchemaCandidate(sourceDocument.components.schemas.Owner, resolver)?.name).toBe('Owner');
+    expect(
+      resolveExternalSchemaCandidate({ type: 'object', properties: { id: { type: 'string' } } }, resolver)?.name,
+    ).toBe('Owner');
+    expect(resolver.sourcePathByValue.get(sourceDocument.components.schemas.Error)).toBe(sourcePath);
   });
 
   it('builds external component fingerprint index and resolves unique matches', () => {

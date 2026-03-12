@@ -21,6 +21,9 @@ import {
 const idSchemaPath = fileURLToPath(
   new URL('../../../specs/bundling/mock-multifile/components/schemas/Id.yaml', import.meta.url),
 );
+const externalComponentsDocPath = fileURLToPath(
+  new URL('../../../specs/bundling/external-component-name-preservation/common.yaml', import.meta.url),
+);
 
 describe('sourceResolution helpers', () => {
   it('detects external file reference strings', () => {
@@ -76,6 +79,19 @@ describe('sourceResolution helpers', () => {
     expect(first).toBe(second);
     expect((first as Record<string, unknown>).type).toBe('string');
     expect(resolver.schemaBySourcePath.get(idSchemaPath)).toBe(first);
+  });
+
+  it('indexes component schemas from external component containers', async () => {
+    const resolver = createExternalSchemaNameResolver();
+
+    const first = await ensureExternalSchemaForSourcePath(externalComponentsDocPath, resolver);
+    const second = await ensureExternalSchemaForSourcePath(externalComponentsDocPath, resolver);
+
+    expect(first).toBeUndefined();
+    expect(second).toBeUndefined();
+    expect(resolver.canonicalByName.has('Error')).toBe(true);
+    expect(resolver.canonicalByName.has('Owner')).toBe(true);
+    expect(resolver.processedSourcePaths.has(externalComponentsDocPath)).toBe(true);
   });
 
   it('creates component pointers for source paths', async () => {

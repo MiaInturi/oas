@@ -13,6 +13,8 @@ This fork extends `bundle()` with a stronger schema normalization pipeline imple
 After bundling, output is normalized for production `OpenAPI` workflows:
 
 - External schema files are hoisted into `#/components/schemas/...`.
+- Transitive external schema references are followed to arbitrary depth and normalized into
+  component refs; circular reference chains are handled without infinite processing.
 - Local schema refs pointing to deep document paths (for example `#/paths/...`) are rewritten to component refs.
 - Deep and composed schema structures are normalized consistently (including `allOf`, `oneOf`, `anyOf`, nested properties, and array items).
 - `discriminator.mapping` filename values are converted to `#/components/schemas/...` refs.

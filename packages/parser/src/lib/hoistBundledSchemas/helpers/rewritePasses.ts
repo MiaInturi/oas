@@ -240,9 +240,13 @@ export async function rewriteSchemaRefsFromSourceTemplates(
   resolver: ExternalSchemaNameResolver,
   parserOptions?: Partial<$RefParserOptions>,
 ): Promise<void> {
-  const componentSourcePairs = [...resolver.sourcePathByComponentName.entries()];
+  // Processing one source template can register another external schema. Keep extending the
+  // queue so reference chains are normalized to arbitrary depth in a single call.
+  const pendingComponentSourcePairs = [...resolver.sourcePathByComponentName.entries()];
+  const queuedComponentNames = new Set(pendingComponentSourcePairs.map(([componentName]) => componentName));
 
-  for (const [componentName, sourcePath] of componentSourcePairs) {
+  for (let index = 0; index < pendingComponentSourcePairs.length; index += 1) {
+    const [componentName, sourcePath] = pendingComponentSourcePairs[index];
     if (componentName.startsWith('_')) {
       continue;
     }
@@ -266,6 +270,15 @@ export async function rewriteSchemaRefsFromSourceTemplates(
     if (isRecord(rewritten)) {
       registry.schemaPointersByValue.set(rewritten, `#/components/schemas/${encodeJsonPointerToken(componentName)}`);
     }
+
+    resolver.sourcePathByComponentName.forEach((discoveredSourcePath, discoveredComponentName) => {
+      if (queuedComponentNames.has(discoveredComponentName)) {
+        return;
+      }
+
+      queuedComponentNames.add(discoveredComponentName);
+      pendingComponentSourcePairs.push([discoveredComponentName, discoveredSourcePath]);
+    });
   }
 
   if (isRecord(root) && isRecord(root.components)) {

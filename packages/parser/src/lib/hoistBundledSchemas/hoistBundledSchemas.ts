@@ -145,9 +145,12 @@ export async function hoistBundledSchemas<S extends APIDocument = APIDocument>(
   // - Bundled output may inline `BaseEvent` into a large object
   // - This step restores: `allOf: [{ $ref: '#/components/schemas/BaseEvent' }, ...]`
   //
-  // We run twice because pass 1 can discover or load new schemas (for mappings/templates), and
-  // those new discoveries may need one more normalization pass.
-  for (let i = 0; i < 2; i += 1) {
+  // Template normalization drains newly discovered schema refs through a work queue. Repeat the
+  // combined passes only while that work discovers components whose discriminator mappings were
+  // not present during the preceding discriminator pass.
+  let knownComponentSourceCount = -1;
+  while (knownComponentSourceCount !== externalNameResolver.sourcePathByComponentName.size) {
+    knownComponentSourceCount = externalNameResolver.sourcePathByComponentName.size;
     await rewriteDiscriminatorMappings(parser.schema, registry, externalNameResolver, parserOptions);
     await rewriteSchemaRefsFromSourceTemplates(parser.schema, registry, externalNameResolver, parserOptions);
   }

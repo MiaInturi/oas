@@ -66,10 +66,17 @@ fn collect<'a>(
         }
         return;
     }
-    for (key, value) in fields {
-        if !value.is_object() && !value.is_array() {
-            continue;
-        }
+    // Equal-ranked references keep the first site visited by the JS parser.
+    // Sort only this traversal, leaving the document and its display order intact.
+    let mut children: Vec<_> = fields
+        .iter_mut()
+        .filter(|(_, value)| value.is_object() || value.is_array())
+        .collect();
+    children.sort_by_key(|(key, _)| match key.as_str() {
+        "definitions" | "$defs" => 0,
+        _ => key.encode_utf16().count() + 1,
+    });
+    for (key, value) in children {
         let position = match kind {
             Position::SchemaMap => Position::Schema,
             Position::Document if key == "schemas" => continue,

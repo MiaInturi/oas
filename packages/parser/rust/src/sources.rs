@@ -1,0 +1,219 @@
+use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
+    fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use percent_encoding::percent_decode_str;
+use rayon::prelude::*;
+use serde_json::Value;
+
+use crate::archive::{Archive, archive_path};
+
+// Dispatching small groups cost more than reading them in the caller.
+const MIN_BATCH: usize = 32;
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct Location {
+    pub file: PathBuf,
+    pub pointer: String,
+}
+
+impl Location {
+    pub fn name(&self) -> String {
+        let name = self
+            .pointer
+            .rsplit('/')
+            .next()
+            .filter(|part| !part.is_empty())
+            .or_else(|| self.file.file_stem()?.to_str())
+            .unwrap_or("Schema");
+        name.replace(
+            |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'),
+            "-",
+        )
+    }
+}
+
+#[derive(Default)]
+pub struct Sources<'a> {
+    pub documents: HashMap<PathBuf, Value>,
+    archive: Option<Archive<'a>>,
+}
+
+impl<'a> Sources<'a> {
+    pub fn from_archive(archive: Archive<'a>) -> Self {
+        Self {
+            documents: HashMap::new(),
+            archive: Some(archive),
+        }
+    }
+
+    pub fn read_root(&mut self, root: &Path) -> Result<Value> {
+        let Some(archive) = &self.archive else {
+            return read_document(root, None);
+        };
+        let files: Vec<_> = archive.documents_under(root).collect();
+        if files.len() < MIN_BATCH || rayon::current_num_threads() == 1 {
+            return read_document(root, Some(archive));
+        }
+
+        // A ZIP may contain unrelated documents. Only report errors for referenced files.
+        let (document, parsed) = rayon::join(
+            || read_document(root, Some(archive)),
+            || {
+                files
+                    .into_par_iter()
+                    .filter_map(|path| {
+                        let value = read_document(path, Some(archive)).ok()?;
+                        Some((path.clone(), value))
+                    })
+                    .collect()
+            },
+        );
+        self.documents = parsed;
+        document
+    }
+
+    fn location(&self, source: &Path, reference: &str) -> Result<Location> {
+        let (file, pointer) = reference.split_once('#').unwrap_or((reference, ""));
+        ensure!(
+            !file.contains(':'),
+            "Only local references are supported: {reference}"
+        );
+        let file = if file.is_empty() {
+            source.to_owned()
+        } else {
+            let path = source.with_file_name(percent_decode_str(file).decode_utf8()?.as_ref());
+            if self.archive.is_some() {
+                archive_path(&path)?
+            } else if self.documents.contains_key(&path) {
+                path
+            } else {
+                path.canonicalize().with_context(|| {
+                    format!("Cannot resolve {reference} from {}", source.display())
+                })?
+            }
+        };
+        let pointer = percent_decode_str(pointer).decode_utf8()?.into_owned();
+        ensure!(
+            pointer.is_empty() || pointer.starts_with('/'),
+            "Unsupported fragment in {reference}"
+        );
+        Ok(Location { file, pointer })
+    }
+
+    pub fn document(&mut self, file: &Path) -> Result<&Value> {
+        let entry = match self.documents.entry(file.to_owned()) {
+            Entry::Occupied(entry) => return Ok(entry.into_mut()),
+            Entry::Vacant(entry) => entry,
+        };
+        Ok(entry.insert(read_document(file, self.archive.as_ref())?))
+    }
+
+    pub fn preload<'r>(
+        &mut self,
+        source: &Path,
+        references: impl Iterator<Item = &'r str>,
+    ) -> Result<()> {
+        if references.size_hint().1.is_some_and(|n| n < MIN_BATCH)
+            || rayon::current_num_threads() == 1
+        {
+            return Ok(());
+        }
+        let mut files = Vec::new();
+        let mut seen = HashSet::new();
+        for reference in references {
+            if reference.starts_with('#') {
+                continue;
+            }
+            let file = self.location(source, reference)?.file;
+            if !self.documents.contains_key(&file) && seen.insert(file.clone()) {
+                files.push(file);
+            }
+        }
+        if files.len() < MIN_BATCH {
+            return Ok(());
+        }
+
+        let documents: Vec<_> = files
+            .par_iter()
+            .map(|file| read_document(file, self.archive.as_ref()))
+            .collect();
+        for (file, document) in files.into_iter().zip(documents) {
+            self.documents.insert(file, document?);
+        }
+        Ok(())
+    }
+
+    pub fn check_pointer(&self, file: &Path, pointer: &str) -> Result<()> {
+        let decoded = percent_decode_str(pointer).decode_utf8()?;
+        ensure!(
+            self.documents[file].pointer(&decoded).is_some(),
+            "Missing pointer #{pointer}"
+        );
+        Ok(())
+    }
+
+    pub fn get(&mut self, location: &Location) -> Result<&Value> {
+        self.document(&location.file)?
+            .pointer(&location.pointer)
+            .with_context(|| {
+                format!(
+                    "Missing pointer {}#{}",
+                    location.file.display(),
+                    location.pointer
+                )
+            })
+    }
+
+    // A pointer can cross a file boundary before its last token, e.g. schema/properties/owner.
+    pub fn resolve(&mut self, source: &Path, reference: &str) -> Result<Location> {
+        let mut target = self.location(source, reference)?;
+        let mut visited = HashSet::new();
+        loop {
+            let document = self.document(&target.file)?;
+            if document.pointer(&target.pointer).is_some() {
+                return Ok(target);
+            }
+            let (prefix, next) = target
+                .pointer
+                .match_indices('/')
+                .rev()
+                .find_map(|(i, _)| {
+                    let node = document.pointer(&target.pointer[..i])?;
+                    Some((i, node.get("$ref")?.as_str()?.to_owned()))
+                })
+                .with_context(|| {
+                    format!(
+                        "Missing pointer {}#{}",
+                        target.file.display(),
+                        target.pointer
+                    )
+                })?;
+            ensure!(
+                visited.insert((target.file.clone(), target.pointer[..prefix].to_owned())),
+                "Circular pointer: {reference}"
+            );
+            let mut redirected = self.location(&target.file, &next)?;
+            redirected.pointer.push_str(&target.pointer[prefix..]);
+            target = redirected;
+        }
+    }
+}
+
+fn read_document(file: &Path, archive: Option<&Archive<'_>>) -> Result<Value> {
+    let data = match archive {
+        Some(archive) => archive.read(file)?,
+        None => fs::read(file).with_context(|| format!("Cannot read {}", file.display()))?,
+    };
+    match file.extension().and_then(|ext| ext.to_str()) {
+        Some("json") => serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data))
+            .with_context(|| format!("Invalid JSON in {}", file.display())),
+        Some("yaml" | "yml") => {
+            ayaml::from_slice(&data).with_context(|| format!("Invalid YAML in {}", file.display()))
+        }
+        _ => bail!("Expected YAML or JSON, got {}", file.display()),
+    }
+}

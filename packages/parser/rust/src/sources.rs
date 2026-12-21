@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -106,19 +106,43 @@ impl<'a> Sources<'a> {
         Ok(Location { file, pointer })
     }
 
-    pub fn has_mapping_file(&self, source: &Path, reference: &str) -> Result<bool> {
+    pub fn is_mapping_file(reference: &str) -> bool {
         let file = reference.split('#').next().unwrap_or_default();
-        // Absolute URI paths in a mapping do not identify archive members.
-        if file.starts_with('/') || file.contains(':') {
+        !file.starts_with('/')
+            && !file.contains(':')
+            && (file.ends_with(".yaml") || file.ends_with(".yml") || file.ends_with(".json"))
+    }
+
+    // Node loads mapping-only schemas after bundling. Missing or unparseable
+    // external schema files leave the original reference in the document.
+    pub fn available_schema(&mut self, source: &Path, reference: &str) -> Result<bool> {
+        if !Self::is_mapping_file(reference) {
+            return Ok(true);
+        }
+        let path = match self.location(source, reference) {
+            Ok(target) => target.file,
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
+        if self
+            .archive
+            .as_ref()
+            .is_some_and(|archive| !archive.contains(&path))
+        {
             return Ok(false);
         }
-        if !(file.ends_with(".yaml") || file.ends_with(".yml") || file.ends_with(".json")) {
-            return Ok(false);
-        }
-        let path = reference_path(source, file)?;
-        match &self.archive {
-            Some(archive) => Ok(archive.contains(&archive_path(&path)?)),
-            None => Ok(path.try_exists()?),
+        match self.document(&path) {
+            Ok(value) => Ok(value.is_object() || value.is_boolean()),
+            Err(error) if error.is::<ayaml::Error>() || error.is::<serde_json::Error>() => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
         }
     }
 
@@ -130,15 +154,11 @@ impl<'a> Sources<'a> {
         Ok(entry.insert(read_document(file, self.archive.as_ref())?))
     }
 
-    pub fn preload<'r>(
-        &mut self,
-        source: &Path,
-        references: impl Iterator<Item = &'r str>,
-    ) -> Result<()> {
+    pub fn preload<'r>(&mut self, source: &Path, references: impl Iterator<Item = &'r str>) {
         if references.size_hint().1.is_some_and(|n| n < MIN_BATCH)
             || rayon::current_num_threads() == 1
         {
-            return Ok(());
+            return;
         }
         let mut files = Vec::new();
         let mut seen = HashSet::new();
@@ -146,23 +166,26 @@ impl<'a> Sources<'a> {
             if reference.starts_with('#') {
                 continue;
             }
-            let file = self.location(source, reference)?.file;
+            // Speculative reads must not decide whether a reference is required.
+            let Ok(Location { file, .. }) = self.location(source, reference) else {
+                continue;
+            };
             if !self.documents.contains_key(&file) && seen.insert(file.clone()) {
                 files.push(file);
             }
         }
         if files.len() < MIN_BATCH {
-            return Ok(());
+            return;
         }
 
         let documents: Vec<_> = files
-            .par_iter()
-            .map(|file| read_document(file, self.archive.as_ref()))
+            .into_par_iter()
+            .filter_map(|file| {
+                let value = read_document(&file, self.archive.as_ref()).ok()?;
+                Some((file, value))
+            })
             .collect();
-        for (file, document) in files.into_iter().zip(documents) {
-            self.documents.insert(file, document?);
-        }
-        Ok(())
+        self.documents.extend(documents);
     }
 
     pub fn check_pointer(&self, file: &Path, pointer: &str) -> Result<()> {

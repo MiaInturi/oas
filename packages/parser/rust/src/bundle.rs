@@ -79,6 +79,7 @@ fn assemble(root: PathBuf, mut sources: Sources<'_>) -> Result<Value> {
         components: HashMap::new(),
         pending: VecDeque::new(),
         mapped: VecDeque::new(),
+        origin: Origin::Required,
         expanding: HashSet::new(),
     };
 
@@ -94,6 +95,7 @@ fn assemble(root: PathBuf, mut sources: Sources<'_>) -> Result<Value> {
         .as_object()
         .context("Expected a schemas object")?
         .len();
+    bundler.origin = Origin::Mapping;
     while !bundler.mapped.is_empty() {
         std::mem::swap(&mut bundler.pending, &mut bundler.mapped);
         bundler.add_schemas(&mut document)?;
@@ -118,7 +120,14 @@ struct Bundler<'a> {
     components: HashMap<Location, String>,
     pending: VecDeque<(Location, String)>,
     mapped: VecDeque<(Location, String)>,
+    origin: Origin,
     expanding: HashSet<Location>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Required,
+    Mapping,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -167,8 +176,18 @@ impl Bundler<'_> {
     }
 
     // Reserve the name before walking the schema so recursive references reuse it.
-    fn component(&mut self, location: Location) -> Result<String> {
+    fn component(&mut self, location: Location, origin: Origin) -> Result<String> {
         if let Some(pointer) = self.components.get(&location) {
+            // A real $ref takes precedence even if a mapping reserved this name first.
+            if origin == Origin::Required
+                && let Some(index) = self
+                    .mapped
+                    .iter()
+                    .position(|(target, _)| target == &location)
+                && let Some(entry) = self.mapped.remove(index)
+            {
+                self.pending.push_back(entry);
+            }
             return Ok(pointer.clone());
         }
         let base = location.name();
@@ -204,7 +223,10 @@ impl Bundler<'_> {
         Ok(self.sources.resolve(&self.root, &link)? == *location)
     }
 
-    fn schema_ref(&mut self, file: &Path, reference: &str) -> Result<String> {
+    fn schema_ref(&mut self, file: &Path, reference: &str, origin: Origin) -> Result<String> {
+        if origin == Origin::Mapping && !self.sources.available_schema(file, reference)? {
+            return Ok(reference.to_owned());
+        }
         let mut target = self.sources.resolve(file, reference)?;
         let mut aliases = HashSet::new();
         loop {
@@ -230,20 +252,25 @@ impl Bundler<'_> {
                     "Circular schema alias: {reference}"
                 );
                 if target.pointer.is_empty() {
-                    self.component(target.clone())?;
+                    self.component(target.clone(), origin)?;
+                }
+                if origin == Origin::Mapping
+                    && !self.sources.available_schema(&target.file, &next)?
+                {
+                    return self.component(target, origin);
                 }
                 target = self.sources.resolve(&target.file, &next)?;
                 continue;
             }
 
-            return self.component(target);
+            return self.component(target, origin);
         }
     }
 
     fn rewrite(&mut self, node: &mut Value, file: &Path, kind: Position) -> Result<()> {
         if let Value::Array(values) = node {
             self.sources
-                .preload(file, values.iter().filter_map(reference))?;
+                .preload(file, values.iter().filter_map(reference));
             for value in values {
                 self.rewrite(value, file, kind)?;
             }
@@ -253,7 +280,7 @@ impl Bundler<'_> {
         };
         if kind == Position::SchemaMap {
             self.sources
-                .preload(file, fields.values().filter_map(reference))?;
+                .preload(file, fields.values().filter_map(reference));
             for schema in fields.values_mut() {
                 self.rewrite(schema, file, Position::Schema)?;
             }
@@ -287,7 +314,7 @@ impl Bundler<'_> {
             }
             fields.insert("$ref".into(), Value::String(format!("#{}", target.pointer)));
         } else {
-            let pointer = self.schema_ref(file, reference)?;
+            let pointer = self.schema_ref(file, reference, self.origin)?;
             fields.insert("$ref".into(), Value::String(pointer));
         }
         self.rewrite_children(fields, file, kind)
@@ -308,7 +335,7 @@ impl Bundler<'_> {
                     let paths = child.as_object_mut().context("Expected a paths object")?;
                     // File discovery order decides which schema keeps an unsuffixed name.
                     self.sources
-                        .preload(file, paths.values().filter_map(reference))?;
+                        .preload(file, paths.values().filter_map(reference));
                     for path in paths.values_mut() {
                         self.rewrite(path, file, Position::Document)?;
                     }
@@ -343,7 +370,7 @@ impl Bundler<'_> {
                 Some("string" | "number" | "integer" | "boolean" | "object" | "array")
             )
         {
-            self.component(target.clone())?;
+            self.component(target.clone(), self.origin)?;
         }
         self.rewrite(&mut value, &target.file, Position::Document)?;
         self.expanding.remove(&target);
@@ -368,16 +395,16 @@ impl Bundler<'_> {
             let Value::String(reference) = value else {
                 bail!("Expected a string discriminator mapping");
             };
-            if self.sources.has_mapping_file(file, reference)? {
+            if Sources::is_mapping_file(reference) {
                 targets.push(reference);
             }
         }
 
         self.sources
-            .preload(file, targets.iter().map(|s| s.as_str()))?;
+            .preload(file, targets.iter().map(|s| s.as_str()));
         let start = self.pending.len();
         for reference in targets {
-            *reference = self.schema_ref(file, reference)?;
+            *reference = self.schema_ref(file, reference, Origin::Mapping)?;
         }
         self.mapped.extend(self.pending.drain(start..));
         Ok(())

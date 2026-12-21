@@ -51,6 +51,10 @@ impl<'a> Archive<'a> {
         })
     }
 
+    pub fn contains(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
     pub fn read(&self, path: &Path) -> Result<Vec<u8>> {
         let index = self
             .entries

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 
 use crate::archive::{Archive, archive_path};
@@ -305,20 +305,21 @@ impl Bundler<'_> {
         else {
             return Ok(());
         };
-        self.sources.preload(
-            file,
-            mapping
-                .values()
-                .filter_map(Value::as_str)
-                .filter(|s| is_mapping_file(s)),
-        )?;
+        // A mapping can name a subtype whose file is absent. Keep its original string.
+        let mut targets = Vec::new();
         for value in mapping.values_mut() {
-            let reference = value
-                .as_str()
-                .context("Expected a string discriminator mapping")?;
-            if is_mapping_file(reference) {
-                *value = Value::String(self.schema_ref(file, reference, None)?);
+            let Value::String(reference) = value else {
+                bail!("Expected a string discriminator mapping");
+            };
+            if self.sources.has_mapping_file(file, reference)? {
+                targets.push(reference);
             }
+        }
+
+        self.sources
+            .preload(file, targets.iter().map(|s| s.as_str()))?;
+        for reference in targets {
+            *reference = self.schema_ref(file, reference, None)?;
         }
         Ok(())
     }
@@ -326,9 +327,4 @@ impl Bundler<'_> {
 
 fn reference(value: &Value) -> Option<&str> {
     value.get("$ref")?.as_str()
-}
-
-fn is_mapping_file(reference: &str) -> bool {
-    let path = reference.split('#').next().unwrap_or_default();
-    path.ends_with(".yaml") || path.ends_with(".yml") || path.ends_with(".json")
 }

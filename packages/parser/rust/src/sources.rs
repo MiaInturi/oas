@@ -78,14 +78,10 @@ impl<'a> Sources<'a> {
 
     fn location(&self, source: &Path, reference: &str) -> Result<Location> {
         let (file, pointer) = reference.split_once('#').unwrap_or((reference, ""));
-        ensure!(
-            !file.contains(':'),
-            "Only local references are supported: {reference}"
-        );
         let file = if file.is_empty() {
             source.to_owned()
         } else {
-            let path = source.with_file_name(percent_decode_str(file).decode_utf8()?.as_ref());
+            let path = reference_path(source, file)?;
             if self.archive.is_some() {
                 archive_path(&path)?
             } else if self.documents.contains_key(&path) {
@@ -102,6 +98,18 @@ impl<'a> Sources<'a> {
             "Unsupported fragment in {reference}"
         );
         Ok(Location { file, pointer })
+    }
+
+    pub fn has_mapping_file(&self, source: &Path, reference: &str) -> Result<bool> {
+        let file = reference.split('#').next().unwrap_or_default();
+        if !(file.ends_with(".yaml") || file.ends_with(".yml") || file.ends_with(".json")) {
+            return Ok(false);
+        }
+        let path = reference_path(source, file)?;
+        match &self.archive {
+            Some(archive) => Ok(archive.contains(&archive_path(&path)?)),
+            None => Ok(path.try_exists()?),
+        }
     }
 
     pub fn document(&mut self, file: &Path) -> Result<&Value> {
@@ -201,6 +209,14 @@ impl<'a> Sources<'a> {
             target = redirected;
         }
     }
+}
+
+fn reference_path(source: &Path, file: &str) -> Result<PathBuf> {
+    ensure!(
+        !file.contains(':'),
+        "Only local references are supported: {file}"
+    );
+    Ok(source.with_file_name(percent_decode_str(file).decode_utf8()?.as_ref()))
 }
 
 fn read_document(file: &Path, archive: Option<&Archive<'_>>) -> Result<Value> {

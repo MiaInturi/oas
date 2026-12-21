@@ -101,10 +101,12 @@ impl Index<'_> {
     }
 }
 
+// An inline object is its own definition even if a component has identical
+// fields. Replacing it with a reference hides the operation's field table.
 fn shape(fields: &Fields) -> Option<Fields> {
     if !matches!(
         fields.get("type")?.as_str()?,
-        "string" | "integer" | "number" | "boolean" | "object"
+        "string" | "integer" | "number" | "boolean"
     ) || fields
         .keys()
         .any(|key| key.starts_with('$') || key.starts_with("x-"))

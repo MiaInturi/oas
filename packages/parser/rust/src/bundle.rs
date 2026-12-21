@@ -152,21 +152,41 @@ impl Bundler<'_> {
     }
 
     // Reserve the name before walking the schema so recursive references reuse it.
-    fn component(&mut self, location: Location) -> String {
+    fn component(&mut self, location: Location) -> Result<String> {
         if let Some(pointer) = self.components.get(&location) {
-            return pointer.clone();
+            return Ok(pointer.clone());
         }
         let base = location.name();
         let mut name = base.clone();
         let mut suffix = 2;
         while !self.names.insert(name.clone()) {
+            // add_schemas fills an existing import in place. Only a different
+            // source or a declaration with its own fields needs a separate slot.
+            if self.imports(&name, &location)? {
+                break;
+            }
             name = format!("{base}_{suffix}");
             suffix += 1;
         }
         let pointer = format!("#{SCHEMAS}{name}");
         self.components.insert(location.clone(), pointer.clone());
         self.pending.push_back((location, name));
-        pointer
+        Ok(pointer)
+    }
+
+    fn imports(&mut self, name: &str, location: &Location) -> Result<bool> {
+        let declaration = &self.sources.documents[&self.root]["components"]["schemas"][name];
+        let Some(link) = reference(declaration) else {
+            return Ok(false);
+        };
+        if declaration
+            .as_object()
+            .is_none_or(|fields| fields.len() != 1)
+        {
+            return Ok(false);
+        }
+        let link = link.to_owned();
+        Ok(self.sources.resolve(&self.root, &link)? == *location)
     }
 
     fn schema_ref(&mut self, file: &Path, reference: &str) -> Result<String> {
@@ -195,13 +215,13 @@ impl Bundler<'_> {
                     "Circular schema alias: {reference}"
                 );
                 if target.pointer.is_empty() {
-                    self.component(target.clone());
+                    self.component(target.clone())?;
                 }
                 target = self.sources.resolve(&target.file, &next)?;
                 continue;
             }
 
-            return Ok(self.component(target));
+            return self.component(target);
         }
     }
 
@@ -308,7 +328,7 @@ impl Bundler<'_> {
                 Some("string" | "number" | "integer" | "boolean" | "object" | "array")
             )
         {
-            self.component(target.clone());
+            self.component(target.clone())?;
         }
         self.rewrite(&mut value, &target.file, Position::Document)?;
         self.expanding.remove(&target);

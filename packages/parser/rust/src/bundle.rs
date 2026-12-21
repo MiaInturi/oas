@@ -10,6 +10,8 @@ use crate::archive::{Archive, archive_path};
 use crate::sources::{Location, Sources};
 
 mod direct;
+mod inline_properties;
+mod metadata;
 
 const SCHEMAS: &str = "/components/schemas/";
 
@@ -64,11 +66,16 @@ fn assemble(root: PathBuf, mut sources: Sources<'_>) -> Result<Value> {
     };
 
     bundler.rewrite(&mut document, &root, Position::Document)?;
+    if bundler.pending.is_empty() {
+        return Ok(document);
+    }
+    metadata::attach(&mut document, &bundler.pending, &mut bundler.sources)?;
     while let Some((location, name)) = bundler.pending.pop_front() {
         let mut schema = bundler.sources.get(&location)?.clone();
         bundler.rewrite(&mut schema, &location.file, Position::Schema)?;
         document["components"]["schemas"][name] = schema;
     }
+    inline_properties::normalize(&mut document["components"]["schemas"], &bundler.components);
     Ok(document)
 }
 
@@ -90,7 +97,6 @@ enum Position {
     Document,
     Schema,
     SchemaMap,
-    Usage,
 }
 
 impl Position {
@@ -99,7 +105,7 @@ impl Position {
             "example" | "examples" | "enum" | "const" => return None,
             "default" if self != Position::Document => return None,
             key if key.starts_with("x-") => return None,
-            "schema" => Position::Usage,
+            "schema" => Position::Schema,
             "schemas" | "properties" | "patternProperties" | "dependentSchemas" | "$defs"
             | "definitions" => Position::SchemaMap,
             "items"
@@ -140,12 +146,7 @@ impl Bundler<'_> {
         pointer
     }
 
-    fn schema_ref(
-        &mut self,
-        file: &Path,
-        reference: &str,
-        usage: Option<&mut Map<String, Value>>,
-    ) -> Result<String> {
+    fn schema_ref(&mut self, file: &Path, reference: &str) -> Result<String> {
         let mut target = self.sources.resolve(file, reference)?;
         let mut aliases = HashSet::new();
         loop {
@@ -177,15 +178,6 @@ impl Bundler<'_> {
                 continue;
             }
 
-            if let Some(usage) = usage
-                && !self.components.contains_key(&target)
-            {
-                for key in ["summary", "description"] {
-                    if let Some(text) = schema.get(key) {
-                        usage.entry(key).or_insert_with(|| text.clone());
-                    }
-                }
-            }
             return Ok(self.component(target));
         }
     }
@@ -237,9 +229,7 @@ impl Bundler<'_> {
             }
             fields.insert("$ref".into(), Value::String(format!("#{}", target.pointer)));
         } else {
-            let reference = reference.to_owned();
-            let usage = (kind == Position::Usage).then_some(&mut *fields);
-            let pointer = self.schema_ref(file, &reference, usage)?;
+            let pointer = self.schema_ref(file, reference)?;
             fields.insert("$ref".into(), Value::String(pointer));
         }
         self.rewrite_children(fields, file, kind)
@@ -257,13 +247,11 @@ impl Bundler<'_> {
                     self.rewrite_mapping(child, file)?;
                 }
                 "paths" => {
-                    // The original bundler attaches the schema description at the shortest use site.
                     let paths = child.as_object_mut().context("Expected a paths object")?;
-                    let mut paths: Vec<_> = paths.iter_mut().collect();
-                    paths.sort_by_key(|(name, _)| name.len());
+                    // File discovery order decides which schema keeps an unsuffixed name.
                     self.sources
-                        .preload(file, paths.iter().filter_map(|(_, path)| reference(path)))?;
-                    for (_, path) in paths {
+                        .preload(file, paths.values().filter_map(reference))?;
+                    for path in paths.values_mut() {
                         self.rewrite(path, file, Position::Document)?;
                     }
                 }
@@ -288,6 +276,17 @@ impl Bundler<'_> {
             target.file.display()
         );
         let mut value = self.sources.get(&target)?.clone();
+        // Older documents sometimes link a schema outside a schema slot, e.g.
+        // directly on a parameter. Keep its file visible to documentation clients.
+        if target.pointer.is_empty()
+            && value.get("in").is_none()
+            && matches!(
+                value.get("type").and_then(Value::as_str),
+                Some("string" | "number" | "integer" | "boolean" | "object" | "array")
+            )
+        {
+            self.component(target.clone());
+        }
         self.rewrite(&mut value, &target.file, Position::Document)?;
         self.expanding.remove(&target);
         let object = value
@@ -319,10 +318,14 @@ impl Bundler<'_> {
         self.sources
             .preload(file, targets.iter().map(|s| s.as_str()))?;
         for reference in targets {
-            *reference = self.schema_ref(file, reference, None)?;
+            *reference = self.schema_ref(file, reference)?;
         }
         Ok(())
     }
+}
+
+fn schema_name(pointer: &str) -> Option<&str> {
+    pointer.strip_prefix('#')?.strip_prefix(SCHEMAS)
 }
 
 fn reference(value: &Value) -> Option<&str> {

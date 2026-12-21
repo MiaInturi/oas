@@ -228,6 +228,11 @@ fn read_document(file: &Path, archive: Option<&Archive<'_>>) -> Result<Value> {
         Some("json") => serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data))
             .with_context(|| format!("Invalid JSON in {}", file.display())),
         Some("yaml" | "yml") => {
+            // js-yaml supplies the final line break for block scalars at EOF.
+            let mut data = data;
+            if !data.ends_with(b"\n") && !data.ends_with(b"\r") {
+                data.push(b'\n');
+            }
             ayaml::from_slice(&data).with_context(|| format!("Invalid YAML in {}", file.display()))
         }
         _ => bail!("Expected YAML or JSON, got {}", file.display()),

@@ -29,11 +29,17 @@ impl Location {
             .filter(|part| !part.is_empty())
             .or_else(|| self.file.file_stem()?.to_str())
             .unwrap_or("Schema");
-        name.replace(
-            |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'),
-            "-",
-        )
+        component_name(name)
     }
+}
+
+/// Normalize a file stem or pointer token using the OpenAPI component key rules.
+/// Distinct sources with this base name receive numeric suffixes during bundling.
+pub fn component_name(name: &str) -> String {
+    name.replace(
+        |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'),
+        "-",
+    )
 }
 
 #[derive(Default)]
@@ -102,6 +108,10 @@ impl<'a> Sources<'a> {
 
     pub fn has_mapping_file(&self, source: &Path, reference: &str) -> Result<bool> {
         let file = reference.split('#').next().unwrap_or_default();
+        // Absolute URI paths in a mapping do not identify archive members.
+        if file.starts_with('/') || file.contains(':') {
+            return Ok(false);
+        }
         if !(file.ends_with(".yaml") || file.ends_with(".yml") || file.ends_with(".json")) {
             return Ok(false);
         }

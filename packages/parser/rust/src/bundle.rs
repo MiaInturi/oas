@@ -12,6 +12,7 @@ use crate::sources::{Location, Sources};
 mod direct;
 mod inline_properties;
 mod metadata;
+mod recursive;
 
 const SCHEMAS: &str = "/components/schemas/";
 
@@ -62,20 +63,32 @@ fn assemble(root: PathBuf, mut sources: Sources<'_>) -> Result<Value> {
         names: schemas.keys().cloned().collect(),
         components: HashMap::new(),
         pending: VecDeque::new(),
+        mapped: VecDeque::new(),
         expanding: HashSet::new(),
     };
 
     bundler.rewrite(&mut document, &root, Position::Document)?;
-    if bundler.pending.is_empty() {
+    if bundler.components.is_empty() {
         return Ok(document);
     }
     metadata::attach(&mut document, &bundler.pending, &mut bundler.sources)?;
-    while let Some((location, name)) = bundler.pending.pop_front() {
-        let mut schema = bundler.sources.get(&location)?.clone();
-        bundler.rewrite(&mut schema, &location.file, Position::Schema)?;
-        document["components"]["schemas"][name] = schema;
+    // Swagger lists components in insertion order. Finish direct references and
+    // their dependencies before models found only through discriminator mappings.
+    bundler.add_schemas(&mut document)?;
+    let first_mapped = document["components"]["schemas"]
+        .as_object()
+        .context("Expected a schemas object")?
+        .len();
+    while !bundler.mapped.is_empty() {
+        std::mem::swap(&mut bundler.pending, &mut bundler.mapped);
+        bundler.add_schemas(&mut document)?;
     }
-    inline_properties::normalize(&mut document["components"]["schemas"], &bundler.components);
+    inline_properties::normalize(&mut document, &bundler.components);
+    recursive::expose_roles(
+        &mut document["components"]["schemas"],
+        &bundler.components,
+        first_mapped,
+    );
     Ok(document)
 }
 
@@ -89,6 +102,7 @@ struct Bundler<'a> {
     names: HashSet<String>,
     components: HashMap<Location, String>,
     pending: VecDeque<(Location, String)>,
+    mapped: VecDeque<(Location, String)>,
     expanding: HashSet<Location>,
 }
 
@@ -128,6 +142,15 @@ impl Position {
 }
 
 impl Bundler<'_> {
+    fn add_schemas(&mut self, document: &mut Value) -> Result<()> {
+        while let Some((location, name)) = self.pending.pop_front() {
+            let mut schema = self.sources.get(&location)?.clone();
+            self.rewrite(&mut schema, &location.file, Position::Schema)?;
+            document["components"]["schemas"][name] = schema;
+        }
+        Ok(())
+    }
+
     // Reserve the name before walking the schema so recursive references reuse it.
     fn component(&mut self, location: Location) -> String {
         if let Some(pointer) = self.components.get(&location) {
@@ -317,9 +340,11 @@ impl Bundler<'_> {
 
         self.sources
             .preload(file, targets.iter().map(|s| s.as_str()))?;
+        let start = self.pending.len();
         for reference in targets {
             *reference = self.schema_ref(file, reference)?;
         }
+        self.mapped.extend(self.pending.drain(start..));
         Ok(())
     }
 }

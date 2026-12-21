@@ -25,7 +25,22 @@ pub fn bundle(path: &str) -> Result<Value> {
 
 pub fn bundle_archive(data: &[u8], root: &str) -> Result<Value> {
     let root = archive_path(Path::new(root))?;
-    assemble(root, Sources::from_archive(Archive::open(data)?))
+    assemble(root, Sources::from_archive(Archive::open(data, None)?))
+}
+
+/// Visit each parsed ZIP source before rewriting references. The visitor receives
+/// the ZIP entry index, normalized path and original document. Parsing may include
+/// unreferenced files and may skip unused entries. Calls can run in parallel.
+pub fn bundle_archive_with_sources(
+    data: &[u8],
+    root: &str,
+    visit: impl Fn(usize, &Path, &Value) + Sync,
+) -> Result<Value> {
+    let root = archive_path(Path::new(root))?;
+    assemble(
+        root,
+        Sources::from_archive(Archive::open(data, Some(&visit))?),
+    )
 }
 
 fn assemble(root: PathBuf, mut sources: Sources<'_>) -> Result<Value> {

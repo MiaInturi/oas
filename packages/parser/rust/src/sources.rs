@@ -230,10 +230,19 @@ fn reference_path(source: &Path, file: &str) -> Result<PathBuf> {
 }
 
 fn read_document(file: &Path, archive: Option<&Archive<'_>>) -> Result<Value> {
-    let data = match archive {
-        Some(archive) => archive.read(file)?,
-        None => fs::read(file).with_context(|| format!("Cannot read {}", file.display()))?,
-    };
+    if let Some(archive) = archive {
+        let (index, data) = archive.read(file)?;
+        let document = parse_document(file, data)?;
+        if let Some(visit) = archive.visitor {
+            visit(index, file, &document);
+        }
+        return Ok(document);
+    }
+    let data = fs::read(file).with_context(|| format!("Cannot read {}", file.display()))?;
+    parse_document(file, data)
+}
+
+fn parse_document(file: &Path, data: Vec<u8>) -> Result<Value> {
     match file.extension().and_then(|ext| ext.to_str()) {
         Some("json") => serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data))
             .with_context(|| format!("Invalid JSON in {}", file.display())),

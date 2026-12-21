@@ -5,17 +5,21 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
 use zip::ZipArchive;
+
+type Visitor<'a> = &'a (dyn Fn(usize, &Path, &Value) + Sync);
 
 const MAX_UNCOMPRESSED: u64 = 64 * 1024 * 1024;
 
 pub struct Archive<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
     entries: HashMap<PathBuf, usize>,
+    pub(super) visitor: Option<Visitor<'a>>,
 }
 
 impl<'a> Archive<'a> {
-    pub fn open(data: &'a [u8]) -> Result<Self> {
+    pub fn open(data: &'a [u8], visitor: Option<Visitor<'a>>) -> Result<Self> {
         let mut zip = ZipArchive::new(Cursor::new(data)).context("Invalid ZIP archive")?;
         ensure!(zip.len() <= 10_000, "Too many ZIP entries");
         let mut remaining = MAX_UNCOMPRESSED;
@@ -36,7 +40,11 @@ impl<'a> Archive<'a> {
                 entry.name()
             );
         }
-        Ok(Self { zip, entries })
+        Ok(Self {
+            zip,
+            entries,
+            visitor,
+        })
     }
 
     pub fn documents_under(&self, root: &Path) -> impl Iterator<Item = &PathBuf> {
@@ -55,7 +63,7 @@ impl<'a> Archive<'a> {
         self.entries.contains_key(path)
     }
 
-    pub fn read(&self, path: &Path) -> Result<Vec<u8>> {
+    pub fn read(&self, path: &Path) -> Result<(usize, Vec<u8>)> {
         let index = self
             .entries
             .get(path)
@@ -71,7 +79,7 @@ impl<'a> Archive<'a> {
             "Invalid ZIP size for {}",
             path.display()
         );
-        Ok(data)
+        Ok((*index, data))
     }
 }
 

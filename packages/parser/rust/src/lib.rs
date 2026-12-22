@@ -1,6 +1,12 @@
 mod archive;
 mod bundle;
+mod diagnostics;
 mod sources;
+mod validation;
 
-pub use bundle::{bundle, bundle_archive, bundle_archive_with_sources};
+pub use bundle::{
+    BundleReport, bundle, bundle_archive, bundle_archive_with_diagnostics,
+    bundle_archive_with_sources,
+};
+pub use diagnostics::Diagnostic;
 pub use sources::component_name;

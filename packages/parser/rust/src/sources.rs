@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::archive::{Archive, archive_path};
+use crate::diagnostics::{Diagnostic, ParseFile, at_reference};
 
 // Dispatching small groups cost more than reading them in the caller.
 const MIN_BATCH: usize = 32;
@@ -45,7 +46,8 @@ pub fn component_name(name: &str) -> String {
 #[derive(Default)]
 pub struct Sources<'a> {
     pub documents: HashMap<PathBuf, Value>,
-    archive: Option<Archive<'a>>,
+    pub archive: Option<Archive<'a>>,
+    pub errors: Vec<Diagnostic>,
 }
 
 impl<'a> Sources<'a> {
@@ -53,6 +55,7 @@ impl<'a> Sources<'a> {
         Self {
             documents: HashMap::new(),
             archive: Some(archive),
+            errors: Vec::new(),
         }
     }
 
@@ -82,7 +85,7 @@ impl<'a> Sources<'a> {
         document
     }
 
-    fn location(&self, source: &Path, reference: &str) -> Result<Location> {
+    pub(crate) fn location(&self, source: &Path, reference: &str) -> Result<Location> {
         let (file, pointer) = reference.split_once('#').unwrap_or((reference, ""));
         let file = if file.is_empty() {
             source.to_owned()
@@ -135,11 +138,30 @@ impl<'a> Sources<'a> {
             .as_ref()
             .is_some_and(|archive| !archive.contains(&path))
         {
+            let mut issue = Diagnostic::new(
+                "REF_NOT_FOUND",
+                format!("File not found in ZIP: {}", path.display()),
+                Some(source),
+            );
+            issue.reference = Some(reference.to_owned());
+            self.errors.push(issue);
             return Ok(false);
         }
         match self.document(&path) {
-            Ok(value) => Ok(value.is_object() || value.is_boolean()),
+            Ok(value) if value.is_object() || value.is_boolean() => Ok(true),
+            Ok(_) => {
+                self.errors.push(Diagnostic::new(
+                    "INVALID_SCHEMA",
+                    format!("Invalid schema at {reference}"),
+                    Some(&path),
+                ));
+                Ok(false)
+            }
             Err(error) if error.is::<ayaml::Error>() || error.is::<serde_json::Error>() => {
+                if let Some(archive) = &self.archive {
+                    self.errors
+                        .push(Diagnostic::from_error(&error, &path, archive));
+                }
                 Ok(false)
             }
             Err(error) => Err(error),
@@ -211,10 +233,21 @@ impl<'a> Sources<'a> {
 
     // A pointer can cross a file boundary before its last token, e.g. schema/properties/owner.
     pub fn resolve(&mut self, source: &Path, reference: &str) -> Result<Location> {
+        self.resolve_target(source, reference)
+            .map_err(|error| at_reference(error, source, reference))
+    }
+
+    fn resolve_target(&mut self, source: &Path, reference: &str) -> Result<Location> {
         let mut target = self.location(source, reference)?;
+        let mut redirect: Option<(PathBuf, String)> = None;
         let mut visited = HashSet::new();
         loop {
-            let document = self.document(&target.file)?;
+            let document = self
+                .document(&target.file)
+                .map_err(|error| match &redirect {
+                    Some((source, value)) => at_reference(error, source, value),
+                    None => error,
+                })?;
             if document.pointer(&target.pointer).is_some() {
                 return Ok(target);
             }
@@ -239,6 +272,7 @@ impl<'a> Sources<'a> {
             );
             let mut redirected = self.location(&target.file, &next)?;
             redirected.pointer.push_str(&target.pointer[prefix..]);
+            redirect = Some((target.file, next));
             target = redirected;
         }
     }
@@ -268,14 +302,14 @@ fn read_document(file: &Path, archive: Option<&Archive<'_>>) -> Result<Value> {
 fn parse_document(file: &Path, data: Vec<u8>) -> Result<Value> {
     match file.extension().and_then(|ext| ext.to_str()) {
         Some("json") => serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data))
-            .with_context(|| format!("Invalid JSON in {}", file.display())),
+            .with_context(|| ParseFile(file.to_owned(), "JSON")),
         Some("yaml" | "yml") => {
             // js-yaml supplies the final line break for block scalars at EOF.
             let mut data = data;
             if !data.ends_with(b"\n") && !data.ends_with(b"\r") {
                 data.push(b'\n');
             }
-            ayaml::from_slice(&data).with_context(|| format!("Invalid YAML in {}", file.display()))
+            ayaml::from_slice(&data).with_context(|| ParseFile(file.to_owned(), "YAML"))
         }
         _ => bail!("Expected YAML or JSON, got {}", file.display()),
     }

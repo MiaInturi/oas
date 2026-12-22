@@ -67,7 +67,7 @@ impl<'a> Archive<'a> {
         let index = self
             .entries
             .get(path)
-            .with_context(|| format!("File not found in ZIP: {}", path.display()))?;
+            .with_context(|| crate::diagnostics::MissingFile(path.to_owned()))?;
         // Clones share the archive bytes and index, with a separate cursor for each reader.
         let mut zip = self.zip.clone();
         let entry = zip.by_index(*index)?;

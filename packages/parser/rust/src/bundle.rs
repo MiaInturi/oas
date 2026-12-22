@@ -7,7 +7,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 
 use crate::archive::{Archive, archive_path};
+use crate::diagnostics::{Diagnostic, at_reference, invalid_reference};
 use crate::sources::{Location, Sources};
+use crate::validation;
 
 mod direct;
 mod inline_properties;
@@ -20,12 +22,12 @@ pub fn bundle(path: &str) -> Result<Value> {
     let root = Path::new(path)
         .canonicalize()
         .with_context(|| format!("Cannot open {path}"))?;
-    assemble(root, Sources::default())
+    assemble(root, &mut Sources::default())
 }
 
 pub fn bundle_archive(data: &[u8], root: &str) -> Result<Value> {
     let root = archive_path(Path::new(root))?;
-    assemble(root, Sources::from_archive(Archive::open(data, None)?))
+    assemble(root, &mut Sources::from_archive(Archive::open(data, None)?))
 }
 
 /// Visit each parsed ZIP source before rewriting references. The visitor receives
@@ -39,12 +41,63 @@ pub fn bundle_archive_with_sources(
     let root = archive_path(Path::new(root))?;
     assemble(
         root,
-        Sources::from_archive(Archive::open(data, Some(&visit))?),
+        &mut Sources::from_archive(Archive::open(data, Some(&visit))?),
     )
 }
 
-fn assemble(root: PathBuf, mut sources: Sources<'_>) -> Result<Value> {
-    let mut document = sources.read_root(&root)?;
+pub struct BundleReport {
+    pub result: Result<Value>,
+    pub errors: Vec<Diagnostic>,
+}
+
+/// Collect mapping and authoring diagnostics or the first fatal error. The result
+/// retains the same document or error as bundle_archive_with_sources.
+pub fn bundle_archive_with_diagnostics(
+    data: &[u8],
+    root: &str,
+    visit: impl Fn(usize, &Path, &Value) + Sync,
+) -> BundleReport {
+    let open = archive_path(Path::new(root))
+        .and_then(|path| Archive::open(data, Some(&visit)).map(|archive| (path, archive)));
+    let (root, archive) = match open {
+        Ok(input) => input,
+        Err(error) => {
+            return BundleReport {
+                errors: vec![Diagnostic::new("INVALID_ARCHIVE", error.to_string(), None)],
+                result: Err(error),
+            };
+        }
+    };
+    let mut sources = Sources::from_archive(archive);
+    let result = sources.read_root(&root).and_then(|document| {
+        let refs = validation::path_refs(&document);
+        let schema = assemble_document(root.clone(), &mut sources, document)?;
+        validation::validate(&schema, &root, &refs, &mut sources);
+        Ok(schema)
+    });
+    if let Err(error) = &result {
+        sources.errors.push(Diagnostic::from_error(
+            error,
+            &root,
+            sources.archive.as_ref().unwrap(),
+        ));
+    }
+    BundleReport {
+        result,
+        errors: sources.errors,
+    }
+}
+
+fn assemble(root: PathBuf, sources: &mut Sources<'_>) -> Result<Value> {
+    let document = sources.read_root(&root)?;
+    assemble_document(root, sources, document)
+}
+
+fn assemble_document(
+    root: PathBuf,
+    sources: &mut Sources<'_>,
+    mut document: Value,
+) -> Result<Value> {
     let fields = document
         .as_object_mut()
         .context("Expected an OpenAPI object")?;
@@ -87,7 +140,7 @@ fn assemble(root: PathBuf, mut sources: Sources<'_>) -> Result<Value> {
     if bundler.components.is_empty() {
         return Ok(document);
     }
-    metadata::attach(&mut document, &bundler.pending, &mut bundler.sources)?;
+    metadata::attach(&mut document, &bundler.pending, bundler.sources)?;
     // Swagger lists components in insertion order. Finish direct references and
     // their dependencies before models found only through discriminator mappings.
     bundler.add_schemas(&mut document)?;
@@ -113,9 +166,9 @@ fn object() -> Value {
     Value::Object(Map::new())
 }
 
-struct Bundler<'a> {
+struct Bundler<'a, 'zip> {
     root: PathBuf,
-    sources: Sources<'a>,
+    sources: &'a mut Sources<'zip>,
     names: HashSet<String>,
     components: HashMap<Location, String>,
     pending: VecDeque<(Location, String)>,
@@ -165,7 +218,7 @@ impl Position {
     }
 }
 
-impl Bundler<'_> {
+impl Bundler<'_, '_> {
     fn add_schemas(&mut self, document: &mut Value) -> Result<()> {
         while let Some((location, name)) = self.pending.pop_front() {
             let mut schema = self.sources.get(&location)?.clone();
@@ -299,22 +352,30 @@ impl Bundler<'_> {
         file: &Path,
         kind: Position,
     ) -> Result<()> {
-        let reference = fields["$ref"].as_str().context("Expected a string $ref")?;
+        let reference = fields["$ref"]
+            .as_str()
+            .ok_or_else(|| invalid_reference(file))?;
         if file == self.root
             && reference.starts_with('#')
             && (kind == Position::Document || reference.starts_with("#/components/schemas/"))
         {
-            self.sources.check_pointer(file, &reference[1..])?;
+            self.sources
+                .check_pointer(file, &reference[1..])
+                .map_err(|error| at_reference(error, file, reference))?;
         } else if kind == Position::Document {
             let target = self.sources.resolve(file, reference)?;
             if target.file != self.root {
-                fields.remove("$ref");
+                let reference = fields.remove("$ref").unwrap();
                 self.rewrite_children(fields, file, kind)?;
-                return self.inline(fields, target);
+                return self
+                    .inline(fields, target)
+                    .map_err(|error| at_reference(error, file, reference.as_str().unwrap()));
             }
             fields.insert("$ref".into(), Value::String(format!("#{}", target.pointer)));
         } else {
-            let pointer = self.schema_ref(file, reference, self.origin)?;
+            let pointer = self
+                .schema_ref(file, reference, self.origin)
+                .map_err(|error| at_reference(error, file, reference))?;
             fields.insert("$ref".into(), Value::String(pointer));
         }
         self.rewrite_children(fields, file, kind)

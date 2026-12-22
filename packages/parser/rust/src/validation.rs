@@ -5,7 +5,8 @@ use std::{
 
 use serde_json::Value;
 
-use crate::{Diagnostic, sources::Sources};
+use crate::DiagnosticReason as Reason;
+use crate::{Diagnostic, OperationProblem, sources::Sources};
 
 /// Keep only the original path references. Both assembly paths replace these
 /// with inline operations, so the resulting JSON alone cannot identify the file.
@@ -26,13 +27,14 @@ pub(crate) fn validate(
     refs: &HashMap<String, String>,
     sources: &mut Sources<'_>,
 ) {
-    for key in ["title", "version"] {
+    for (key, reason) in [
+        ("title", Reason::InvalidTitle),
+        ("version", Reason::InvalidVersion),
+    ] {
         if !document["info"][key].is_string() {
-            sources.errors.push(Diagnostic::new(
-                "INVALID_INFO",
-                format!("Expected a string at info.{key}"),
-                Some(root),
-            ));
+            sources
+                .errors
+                .push(Diagnostic::new("INVALID_INFO", reason, Some(root)));
         }
     }
 
@@ -43,7 +45,7 @@ pub(crate) fn validate(
         if v30 {
             sources.errors.push(Diagnostic::new(
                 "INVALID_PATHS",
-                "Expected a paths object".into(),
+                Reason::ExpectedPaths,
                 Some(root),
             ));
         }
@@ -64,36 +66,42 @@ pub(crate) fn validate(
             ) {
                 continue;
             }
-            let mut issue = |code, reason: &str| {
+            let mut issue = |problem: OperationProblem| {
                 let target = refs
                     .get(path)
                     .and_then(|reference| sources.location(root, reference).ok());
                 let file = target
                     .as_ref()
                     .map_or(root, |location| location.file.as_path());
-                let mut error =
-                    Diagnostic::new(code, format!("{method} {path}: {reason}"), Some(file));
+                let mut error = Diagnostic::new(
+                    problem.code(),
+                    Reason::Operation {
+                        method: method.clone(),
+                        path: path.clone(),
+                        problem,
+                    },
+                    Some(file),
+                );
                 let escaped = path.replace('~', "~0").replace('/', "~1");
                 error.pointer = Some(format!("/paths/{escaped}/{method}"));
                 sources.errors.push(error);
             };
             if !operation.is_object() {
-                issue("INVALID_OPERATION", "Expected an operation object");
+                issue(OperationProblem::InvalidOperation);
                 continue;
             }
             if let Some(id) = operation.get("operationId") {
                 match id.as_str() {
-                    None => issue("INVALID_OPERATION_ID", "Expected a string operationId"),
-                    Some(id) if !ids.insert(id) => issue(
-                        "DUPLICATE_OPERATION_ID",
-                        &format!("Duplicate operationId {id}"),
-                    ),
+                    None => issue(OperationProblem::InvalidId),
+                    Some(id) if !ids.insert(id) => {
+                        issue(OperationProblem::DuplicateId(id.to_owned()))
+                    }
                     _ => {}
                 }
             }
             if (v30 || operation.get("responses").is_some()) && !operation["responses"].is_object()
             {
-                issue("INVALID_RESPONSES", "Expected a responses object");
+                issue(OperationProblem::InvalidResponses);
             }
         }
     }

@@ -198,3 +198,105 @@ fn redirected_pointer_keeps_the_inner_referrer() {
     );
     assert_eq!(error.reference.as_deref(), Some("missing.yaml"));
 }
+
+#[test]
+fn resolved_target_is_separate_from_referrer_and_wire_format() {
+    use oas_bundler::DiagnosticReason;
+    let result = report(&[(
+        ROOT,
+        &API.replace("paths/pets.yaml", "'../Models/Pet%20Owner.yaml#/Owner'"),
+    )]);
+    let issue = &result.errors[0];
+    assert_eq!(
+        issue.reason,
+        DiagnosticReason::MissingFile("Models/Pet Owner.yaml".into())
+    );
+    assert_eq!(issue.file.as_deref(), Some(Path::new(ROOT)));
+    assert_eq!(
+        issue.reference.as_deref(),
+        Some("../Models/Pet%20Owner.yaml#/Owner")
+    );
+    let wire = serde_json::to_value(issue).unwrap();
+    assert!(wire.get("reason").is_none());
+    assert_eq!(
+        wire["message"],
+        "File not found in ZIP: Models/Pet Owner.yaml"
+    );
+}
+
+#[test]
+fn reasons_distinguish_fields_and_preserve_operation_values() {
+    use oas_bundler::{DiagnosticReason as Reason, OperationProblem};
+    let result = report(&[(
+        ROOT,
+        "openapi: 3.0.3
+paths:
+  /a~b/{id}:
+    get: {operationId: findPet, responses: {}}
+    put: {operationId: findPet, responses: {}}",
+    )]);
+    assert_eq!(result.errors[0].reason, Reason::InvalidTitle);
+    assert_eq!(result.errors[1].reason, Reason::InvalidVersion);
+    assert_eq!(
+        result.errors[2].reason,
+        Reason::Operation {
+            method: "put".into(),
+            path: "/a~b/{id}".into(),
+            problem: OperationProblem::DuplicateId("findPet".into()),
+        }
+    );
+}
+
+#[test]
+fn distinguishes_invalid_archive_paths_and_reference_failures() {
+    use oas_bundler::DiagnosticReason as Reason;
+    let invalid = report(&[(ROOT, API), ("../escape.yaml", "paths: {}")]);
+    assert_eq!(
+        invalid.errors[0].reason,
+        Reason::InvalidPath("../escape.yaml".into())
+    );
+    for (reference, expected) in [
+        ("'#/missing'", Reason::MissingPointer("#/missing".into())),
+        ("7", Reason::ExpectedRefString),
+        (
+            "'https://example.org/pet.yaml'",
+            Reason::ExternalReference("https://example.org/pet.yaml".into()),
+        ),
+    ] {
+        let result = report(&[(ROOT, &API.replace("paths/pets.yaml", reference))]);
+        assert_eq!(result.errors[0].reason, expected);
+    }
+}
+
+#[test]
+fn each_recoverable_parse_error_has_its_own_cause() {
+    use oas_bundler::DiagnosticReason as Reason;
+    let result = report(&[
+        (
+            ROOT,
+            "openapi: 3.0.3
+info: {title: Pets, version: '1'}
+paths: {}
+components:
+  schemas:
+    Pet:
+      discriminator:
+        propertyName: kind
+        mapping: {cat: cat.yaml, dog: dog.json, fish: fish.yaml}",
+        ),
+        ("docs/cat.yaml", "type: ]"),
+        ("docs/dog.json", "{"),
+    ]);
+    assert!(result.result.is_ok());
+    assert!(matches!(result.errors[0].reason, Reason::Yaml(_)));
+    assert_eq!(
+        result.errors[1].reason,
+        Reason::Json {
+            unexpected_eof: true
+        }
+    );
+    assert_eq!(
+        result.errors[2].reason,
+        Reason::MissingFile("docs/fish.yaml".into())
+    );
+}

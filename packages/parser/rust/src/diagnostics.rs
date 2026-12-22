@@ -7,12 +7,15 @@ use anyhow::Error;
 use ayaml::{ColumnEncoding, LineIndex, SpannedNode, SpannedTree};
 use serde::Serialize;
 
-use crate::archive::Archive;
+use crate::{DiagnosticReason as Reason, archive::Archive};
 
 /// Paths are relative to the ZIP root. Lines and columns start at one.
 #[derive(Debug, Serialize)]
 pub struct Diagnostic {
     pub code: &'static str,
+    /// Language-independent cause for formatting the message in another locale.
+    #[serde(skip)]
+    pub reason: Reason,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
@@ -38,15 +41,6 @@ impl fmt::Display for ParseFile {
 }
 
 #[derive(Debug)]
-pub(crate) struct MissingFile(pub PathBuf);
-
-impl fmt::Display for MissingFile {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "File not found in ZIP: {}", self.0.display())
-    }
-}
-
-#[derive(Debug)]
 struct Reference {
     file: PathBuf,
     value: Option<String>,
@@ -64,7 +58,7 @@ pub(crate) fn at_reference(error: Error, source: &Path, value: &str) -> Error {
 }
 
 pub(crate) fn invalid_reference(source: &Path) -> Error {
-    reference_error(anyhow::anyhow!("Expected a string $ref"), source, None)
+    reference_error(Reason::ExpectedRefString.into(), source, None)
 }
 
 fn reference_error(error: Error, source: &Path, value: Option<&str>) -> Error {
@@ -80,10 +74,21 @@ fn reference_error(error: Error, source: &Path, value: Option<&str>) -> Error {
 }
 
 impl Diagnostic {
-    pub(crate) fn new(code: &'static str, message: String, file: Option<&Path>) -> Self {
+    pub(crate) fn new(code: &'static str, reason: Reason, file: Option<&Path>) -> Self {
+        let message = reason.to_string();
+        Self::with_message(code, reason, message, file)
+    }
+
+    fn with_message(
+        code: &'static str,
+        reason: Reason,
+        message: String,
+        file: Option<&Path>,
+    ) -> Self {
         Self {
             code,
             message,
+            reason,
             file: file.map(Path::to_owned),
             reference: None,
             pointer: None,
@@ -92,44 +97,62 @@ impl Diagnostic {
         }
     }
 
+    pub(crate) fn archive_error(error: &Error) -> Self {
+        let reason = error
+            .downcast_ref::<Reason>()
+            .cloned()
+            .unwrap_or(Reason::InvalidArchive);
+        Self::with_message("INVALID_ARCHIVE", reason, error.to_string(), None)
+    }
+
     pub(crate) fn from_error(error: &Error, root: &Path, archive: &Archive<'_>) -> Self {
         if let Some(ParseFile(file, _)) = error.downcast_ref::<ParseFile>() {
-            let mut issue = Self::new("INVALID_YAML", format!("{error:#}"), Some(file));
+            let message = format!("{error:#}");
             if let Some(json) = error.downcast_ref::<serde_json::Error>() {
-                issue.code = "INVALID_JSON";
+                let reason = Reason::Json {
+                    unexpected_eof: json.is_eof(),
+                };
+                let mut issue = Self::with_message("INVALID_JSON", reason, message, Some(file));
                 issue.line = Some(json.line()).filter(|&n| n > 0);
                 issue.column = Some(json.column()).filter(|&n| n > 0);
-            } else if let Some(position) = error
-                .downcast_ref::<ayaml::Error>()
-                .and_then(ayaml::Error::location)
-            {
-                issue.line = Some(position.line());
-                issue.column = Some(position.column());
+                return issue;
             }
-            return issue;
+            if let Some(yaml) = error.downcast_ref::<ayaml::Error>() {
+                let mut issue = Self::with_message(
+                    "INVALID_YAML",
+                    Reason::Yaml(yaml.code()),
+                    message,
+                    Some(file),
+                );
+                if let Some(position) = yaml.location() {
+                    issue.line = Some(position.line());
+                    issue.column = Some(position.column());
+                }
+                return issue;
+            }
         }
 
-        let missing = error.is::<MissingFile>();
-        if let Some(site) = error.downcast_ref::<Reference>() {
-            let code = if missing {
-                "REF_NOT_FOUND"
-            } else {
-                "INVALID_REF"
-            };
-            let mut issue = Self::new(code, error.to_string(), Some(&site.file));
+        let reason = error
+            .downcast_ref::<Reason>()
+            .cloned()
+            .unwrap_or(Reason::Other);
+        let site = error.downcast_ref::<Reference>();
+        let code = match (site.is_some(), &reason) {
+            (true, Reason::MissingFile(_)) => "REF_NOT_FOUND",
+            (true, _) => "INVALID_REF",
+            (false, Reason::MissingFile(_)) => "FILE_NOT_FOUND",
+            (false, _) => "BUNDLE_ERROR",
+        };
+        let file = site.map_or(root, |site| site.file.as_path());
+        let mut issue = Self::with_message(code, reason, error.to_string(), Some(file));
+        if let Some(site) = site {
             issue.reference = site.value.clone();
             if let Some(position) = reference_position(archive, site) {
                 issue.line = Some(position.line + 1);
                 issue.column = Some(position.column + 1);
             }
-            return issue;
         }
-        let code = if missing {
-            "FILE_NOT_FOUND"
-        } else {
-            "BUNDLE_ERROR"
-        };
-        Self::new(code, error.to_string(), Some(root))
+        issue
     }
 }
 

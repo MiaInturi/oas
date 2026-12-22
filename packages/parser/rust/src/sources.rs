@@ -9,6 +9,7 @@ use percent_encoding::percent_decode_str;
 use rayon::prelude::*;
 use serde_json::Value;
 
+use crate::DiagnosticReason as Reason;
 use crate::archive::{Archive, archive_path};
 use crate::diagnostics::{Diagnostic, ParseFile, at_reference};
 
@@ -104,7 +105,7 @@ impl<'a> Sources<'a> {
         let pointer = percent_decode_str(pointer).decode_utf8()?.into_owned();
         ensure!(
             pointer.is_empty() || pointer.starts_with('/'),
-            "Unsupported fragment in {reference}"
+            Reason::UnsupportedFragment(reference.to_owned())
         );
         Ok(Location { file, pointer })
     }
@@ -138,11 +139,8 @@ impl<'a> Sources<'a> {
             .as_ref()
             .is_some_and(|archive| !archive.contains(&path))
         {
-            let mut issue = Diagnostic::new(
-                "REF_NOT_FOUND",
-                format!("File not found in ZIP: {}", path.display()),
-                Some(source),
-            );
+            let mut issue =
+                Diagnostic::new("REF_NOT_FOUND", Reason::MissingFile(path), Some(source));
             issue.reference = Some(reference.to_owned());
             self.errors.push(issue);
             return Ok(false);
@@ -152,7 +150,7 @@ impl<'a> Sources<'a> {
             Ok(_) => {
                 self.errors.push(Diagnostic::new(
                     "INVALID_SCHEMA",
-                    format!("Invalid schema at {reference}"),
+                    Reason::InvalidSchema(reference.to_owned()),
                     Some(&path),
                 ));
                 Ok(false)
@@ -214,7 +212,7 @@ impl<'a> Sources<'a> {
         let decoded = percent_decode_str(pointer).decode_utf8()?;
         ensure!(
             self.documents[file].pointer(&decoded).is_some(),
-            "Missing pointer #{pointer}"
+            Reason::MissingPointer(format!("#{pointer}"))
         );
         Ok(())
     }
@@ -223,11 +221,7 @@ impl<'a> Sources<'a> {
         self.document(&location.file)?
             .pointer(&location.pointer)
             .with_context(|| {
-                format!(
-                    "Missing pointer {}#{}",
-                    location.file.display(),
-                    location.pointer
-                )
+                Reason::MissingPointer(format!("{}#{}", location.file.display(), location.pointer))
             })
     }
 
@@ -260,15 +254,11 @@ impl<'a> Sources<'a> {
                     Some((i, node.get("$ref")?.as_str()?.to_owned()))
                 })
                 .with_context(|| {
-                    format!(
-                        "Missing pointer {}#{}",
-                        target.file.display(),
-                        target.pointer
-                    )
+                    Reason::MissingPointer(format!("{}#{}", target.file.display(), target.pointer))
                 })?;
             ensure!(
                 visited.insert((target.file.clone(), target.pointer[..prefix].to_owned())),
-                "Circular pointer: {reference}"
+                Reason::CircularPointer(reference.to_owned())
             );
             let mut redirected = self.location(&target.file, &next)?;
             redirected.pointer.push_str(&target.pointer[prefix..]);
@@ -281,7 +271,7 @@ impl<'a> Sources<'a> {
 fn reference_path(source: &Path, file: &str) -> Result<PathBuf> {
     ensure!(
         !file.contains(':'),
-        "Only local references are supported: {file}"
+        Reason::ExternalReference(file.to_owned())
     );
     Ok(source.with_file_name(percent_decode_str(file).decode_utf8()?.as_ref()))
 }
@@ -311,6 +301,6 @@ fn parse_document(file: &Path, data: Vec<u8>) -> Result<Value> {
             }
             ayaml::from_slice(&data).with_context(|| ParseFile(file.to_owned(), "YAML"))
         }
-        _ => bail!("Expected YAML or JSON, got {}", file.display()),
+        _ => bail!(Reason::UnsupportedFormat(file.to_owned())),
     }
 }

@@ -6,6 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 
+use crate::DiagnosticReason as Reason;
 use crate::archive::{Archive, archive_path};
 use crate::diagnostics::{Diagnostic, at_reference, invalid_reference};
 use crate::sources::{Location, Sources};
@@ -63,7 +64,7 @@ pub fn bundle_archive_with_diagnostics(
         Ok(input) => input,
         Err(error) => {
             return BundleReport {
-                errors: vec![Diagnostic::new("INVALID_ARCHIVE", error.to_string(), None)],
+                errors: vec![Diagnostic::archive_error(&error)],
                 result: Err(error),
             };
         }
@@ -98,15 +99,13 @@ fn assemble_document(
     sources: &mut Sources<'_>,
     mut document: Value,
 ) -> Result<Value> {
-    let fields = document
-        .as_object_mut()
-        .context("Expected an OpenAPI object")?;
+    let fields = document.as_object_mut().context(Reason::ExpectedDocument)?;
     ensure!(
         fields
             .get("openapi")
             .and_then(Value::as_str)
             .is_some_and(|version| version.starts_with("3.")),
-        "Expected an OpenAPI 3 document"
+        Reason::ExpectedOpenApi3
     );
 
     if direct::assemble(&root, fields, &mut sources.documents).is_some() {
@@ -120,11 +119,11 @@ fn assemble_document(
         .entry("components")
         .or_insert_with(object)
         .as_object_mut()
-        .context("Expected a components object")?
+        .context(Reason::ExpectedComponents)?
         .entry("schemas")
         .or_insert_with(object)
         .as_object()
-        .context("Expected a schemas object")?;
+        .context(Reason::ExpectedSchemas)?;
     let mut bundler = Bundler {
         root: root.clone(),
         sources,
@@ -146,7 +145,7 @@ fn assemble_document(
     bundler.add_schemas(&mut document)?;
     let first_mapped = document["components"]["schemas"]
         .as_object()
-        .context("Expected a schemas object")?
+        .context(Reason::ExpectedSchemas)?
         .len();
     bundler.origin = Origin::Mapping;
     while !bundler.mapped.is_empty() {
@@ -290,7 +289,7 @@ impl Bundler<'_, '_> {
             let schema = self.sources.get(&target)?;
             ensure!(
                 schema.is_object() || schema.is_boolean(),
-                "Invalid schema at {reference}"
+                Reason::InvalidSchema(reference.to_owned())
             );
             if let Some(next) = schema.get("$ref").and_then(Value::as_str)
                 && schema.as_object().is_some_and(|fields| {
@@ -302,7 +301,7 @@ impl Bundler<'_, '_> {
                 let next = next.to_owned();
                 ensure!(
                     aliases.insert(target.clone()),
-                    "Circular schema alias: {reference}"
+                    Reason::CircularAlias(reference.to_owned())
                 );
                 if target.pointer.is_empty() {
                     self.component(target.clone(), origin)?;
@@ -393,7 +392,7 @@ impl Bundler<'_, '_> {
                     self.rewrite_mapping(child, file)?;
                 }
                 "paths" => {
-                    let paths = child.as_object_mut().context("Expected a paths object")?;
+                    let paths = child.as_object_mut().context(Reason::ExpectedPaths)?;
                     // File discovery order decides which schema keeps an unsuffixed name.
                     self.sources
                         .preload(file, paths.values().filter_map(reference));
@@ -412,14 +411,10 @@ impl Bundler<'_, '_> {
     }
 
     fn inline(&mut self, fields: &mut Map<String, Value>, target: Location) -> Result<()> {
-        ensure!(
-            self.expanding.len() < 64,
-            "Too many nested non-schema references"
-        );
+        ensure!(self.expanding.len() < 64, Reason::TooManyReferences);
         ensure!(
             self.expanding.insert(target.clone()),
-            "Circular non-schema reference to {}",
-            target.file.display()
+            Reason::CircularReference(target.file.clone())
         );
         let mut value = self.sources.get(&target)?.clone();
         // Older documents sometimes link a schema outside a schema slot, e.g.
@@ -437,7 +432,7 @@ impl Bundler<'_, '_> {
         self.expanding.remove(&target);
         let object = value
             .as_object_mut()
-            .context("Expected an object at external reference")?;
+            .context(Reason::ExpectedReferencedObject)?;
         object.append(fields);
         std::mem::swap(fields, object);
         Ok(())
@@ -454,7 +449,7 @@ impl Bundler<'_, '_> {
         let mut targets = Vec::new();
         for value in mapping.values_mut() {
             let Value::String(reference) = value else {
-                bail!("Expected a string discriminator mapping");
+                bail!(Reason::ExpectedMappingString);
             };
             if Sources::is_mapping_file(reference) {
                 targets.push(reference);

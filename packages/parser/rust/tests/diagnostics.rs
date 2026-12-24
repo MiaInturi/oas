@@ -41,7 +41,7 @@ fn reports_the_referrer_and_normalized_missing_file() {
     };
     assert_eq!(error.code, "REF_NOT_FOUND");
     assert_eq!(
-        error.file.as_deref(),
+        error.file_path.as_deref(),
         Some(Path::new("docs/paths/pets.yaml"))
     );
     assert_eq!(error.reference.as_deref(), Some("../common.yaml"));
@@ -67,7 +67,7 @@ fn points_at_syntax_errors_in_the_target() {
     let error = &result.errors[0];
     assert_eq!(error.code, "INVALID_YAML");
     assert_eq!(
-        error.file.as_deref(),
+        error.file_path.as_deref(),
         Some(Path::new("docs/paths/pets.yaml"))
     );
     assert_eq!(error.line, Some(2));
@@ -133,7 +133,7 @@ fn internal_pointers_and_invalid_archives_are_distinct() {
     assert_eq!(result.errors[0].line, Some(5));
     let invalid = bundle_archive_with_diagnostics(b"not a zip", ROOT, |_, _, _| {});
     assert_eq!(invalid.errors[0].code, "INVALID_ARCHIVE");
-    assert!(invalid.errors[0].file.is_none());
+    assert!(invalid.errors[0].file_path.is_none());
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn collects_authoring_errors_without_rejecting_the_schema() {
         ]
     );
     assert_eq!(
-        result.errors[1].file.as_deref(),
+        result.errors[1].file_path.as_deref(),
         Some(Path::new("docs/paths/pets.yaml"))
     );
     assert_eq!(
@@ -176,7 +176,7 @@ fn nested_invalid_refs_and_cycles_identify_the_failing_source() {
         let error = &result.errors[0];
         assert_eq!(error.code, "INVALID_REF");
         assert_eq!(
-            error.file.as_deref(),
+            error.file_path.as_deref(),
             Some(Path::new("docs/paths/pets.yaml"))
         );
     }
@@ -193,7 +193,7 @@ fn redirected_pointer_keeps_the_inner_referrer() {
     ]);
     let error = &result.errors[0];
     assert_eq!(
-        error.file.as_deref(),
+        error.file_path.as_deref(),
         Some(Path::new("docs/paths/index.yaml"))
     );
     assert_eq!(error.reference.as_deref(), Some("missing.yaml"));
@@ -211,7 +211,7 @@ fn resolved_target_is_separate_from_referrer_and_wire_format() {
         issue.reason,
         DiagnosticReason::MissingFile("Models/Pet Owner.yaml".into())
     );
-    assert_eq!(issue.file.as_deref(), Some(Path::new(ROOT)));
+    assert_eq!(issue.file_path.as_deref(), Some(Path::new(ROOT)));
     assert_eq!(
         issue.reference.as_deref(),
         Some("../Models/Pet%20Owner.yaml#/Owner")

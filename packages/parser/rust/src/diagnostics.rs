@@ -17,8 +17,8 @@ pub struct Diagnostic {
     #[serde(skip)]
     pub reason: Reason,
     pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file: Option<PathBuf>,
+    #[serde(rename = "filePath", skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
     /// JSON Pointer into the assembled document, when available.
@@ -74,22 +74,22 @@ fn reference_error(error: Error, source: &Path, value: Option<&str>) -> Error {
 }
 
 impl Diagnostic {
-    pub(crate) fn new(code: &'static str, reason: Reason, file: Option<&Path>) -> Self {
+    pub(crate) fn new(code: &'static str, reason: Reason, file_path: Option<&Path>) -> Self {
         let message = reason.to_string();
-        Self::with_message(code, reason, message, file)
+        Self::with_message(code, reason, message, file_path)
     }
 
     fn with_message(
         code: &'static str,
         reason: Reason,
         message: String,
-        file: Option<&Path>,
+        file_path: Option<&Path>,
     ) -> Self {
         Self {
             code,
             message,
             reason,
-            file: file.map(Path::to_owned),
+            file_path: file_path.map(Path::to_owned),
             reference: None,
             pointer: None,
             line: None,
